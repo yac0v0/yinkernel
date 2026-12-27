@@ -5,7 +5,7 @@
 **发现 1 项需用户知情，其余干净。**
 
 ### ⚠️ 远端 commit 作者邮箱为个人 QQ 邮箱
-- 本地 git 历史 9 个 commit 作者均为 `ya-chang@users.noreply.github.com`，干净。
+- 本地 git 历史 9 个 commit 作者均为 `yac0v0@users.noreply.github.com`，干净。
 - 但远端 snapshot push 生成的 commit，作者邮箱是用户的个人 QQ 邮箱（连接器以账号身份提交时带上的），在 GitHub commit 页公开可见。网页端提交的 release workflow commit 同样如此。
 - 影响：邮箱公开，可能收到垃圾邮件/被关联身份；不是密钥泄露，不影响账号安全。
 - 清理方案（需用户同意，未擅自执行）：① 接受公开（很多开源作者如此）；② GitHub 设置里开启「Keep my email addresses private」防后续，历史 commit 邮箱仍在；③ 历史重写（filter-repo 改作者邮箱 + force push）可彻底清除，但会改变全部 commit 哈希、需重新同步，且已公开期间可能已被抓取。建议先做 ②，是否做 ③ 用户定。

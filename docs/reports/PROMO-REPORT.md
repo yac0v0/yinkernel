@@ -22,7 +22,7 @@
 
 ## 快速开始验证（全部实跑，2026-12-27）
 
-- `git ls-remote https://github.com/ya-chang/yinkernel.git HEAD`：通，远程 HEAD 5e2cec7（克隆命令地址真实）。
+- `git ls-remote https://github.com/yac0v0/yinkernel.git HEAD`：通，远程 HEAD 5e2cec7（克隆命令地址真实）。
 - `cargo run -p music-host-web`：启动成功，http://127.0.0.1:8765 返回 HTTP 200，日志显示 8 个音源。
 - `cargo run -p music-cli -- "jazz piano"`：聚合搜索返回 10 条真实结果。
 - `cargo test`：42 passed / 0 failed / 5 ignored。

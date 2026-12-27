@@ -4,25 +4,25 @@
 
 | 时间 | 录屏步骤 | 旁白 / 字幕文案 |
 |---|---|---|
-| 0–5s | 终端全屏，敲 `git clone https://github.com/ya-chang/yinkernel.git && cd yinkernel`，再敲 `cargo run -p music-host-web`，等服务起来（可加速剪辑编译等待，但保留命令完整可读） | 这是音核 YinKernel，一个可嵌入的音乐内核 SDK。三行命令，跑起来。 |
+| 0–5s | 终端全屏，敲 `git clone https://github.com/yac0v0/yinkernel.git && cd yinkernel`，再敲 `cargo run -p music-host-web`，等服务起来（可加速剪辑编译等待，但保留命令完整可读） | 这是音核 YinKernel，一个可嵌入的音乐内核 SDK。三行命令，跑起来。 |
 | 5–12s | 浏览器打开 http://127.0.0.1:8765，页面自动聚合搜索出结果列表；鼠标划过状态行，停一下让人看清各音源状态 | 内核管搜索、播放、歌词，开发者接进自己的 App 只换前端。官方前端包是千千静听加 Win7 Aero 风格。 |
 | 12–20s | 点平台按钮（如"网易云"）切单平台搜索，再切回全部；搜索框输入一首歌名重新搜 | 内核自带五平台元数据搜索，只查元数据和歌词，不取播放地址。 |
 | 20–30s | 切到终端，执行订阅导入 curl（用自己的清单 URL，画面里可打码域名）：`curl -X POST http://127.0.0.1:8765/api/plugins/subscribe -H 'Content-Type: application/json' -d '{"name":"我的订阅","url":"https://example.com/plugins.json"}'`，展示返回 outcomes 里每个插件的 format 和 ok | 内核不内置任何音源。MusicFree、洛雪、Baka、Ceru、MyGO 五个生态的插件格式自动识别，播放源由用户自己导入。 |
 | 30–42s | 回页面刷新，音源列表出现刚装的插件；点一首歌播放，展示封面、进度、同步歌词滚动高亮；故意点一首会失败的（如无取链的条目）展示状态行自动换源提示，再点回能播的 | 点歌播放，取链失败自动换源，还会探测音频流是不是真能播。失败也如实显示，不转圈装死。 |
 | 42–50s | 粘贴一个公开歌单分享链接导入（网易/QQ/酷狗/酷我任一），展示曲目列表导入成功；点其中一首播放 | 公开歌单链接直接导入。咪咕歌单目前不通，会明确报错——没做好的我都写在 README 里。 |
 | 50–56s | 把浏览器窗口拉窄到移动宽度（或切手机录屏），展示移动版布局；再拉回桌面版 | 桌面、移动双版前端，换包就换样子，宿主不用改。 |
-| 56–60s | 切回仓库首页，停在 README 标题和链接上；字幕打出仓库地址 | MIT 开源，靠赞助维护。github.com/ya-chang/yinkernel，识别不了的音源格式，欢迎提 issue。 |
+| 56–60s | 切回仓库首页，停在 README 标题和链接上；字幕打出仓库地址 | MIT 开源，靠赞助维护。github.com/yac0v0/yinkernel，识别不了的音源格式，欢迎提 issue。 |
 
 ## 快速开始命令（与 README 一致，片尾可贴评论区置顶）
 
 ```bash
-git clone https://github.com/ya-chang/yinkernel.git
+git clone https://github.com/yac0v0/yinkernel.git
 cd yinkernel
 cargo run -p music-host-web
 # 浏览器打开 http://127.0.0.1:8765
 ```
 
-仓库：https://github.com/ya-chang/yinkernel
+仓库：https://github.com/yac0v0/yinkernel
 
 ## 录制注意（如实原则）
 

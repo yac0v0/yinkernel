@@ -12,7 +12,7 @@
 
 于是把这层抽成一个独立内核：**音核 YinKernel**，Rust 实现，多语言绑定（JS/TS、C ABI、Python），开发者嵌入自己的 App 只写/换前端。官方前端包是千千静听布局 + Win7 Aero 风格，桌面/移动双版。
 
-仓库：https://github.com/ya-chang/yinkernel （MIT）
+仓库：https://github.com/yac0v0/yinkernel （MIT）
 
 ### 架构
 
@@ -54,7 +54,7 @@
 需要 Rust 工具链，以下命令实跑验证过：
 
 ```bash
-git clone https://github.com/ya-chang/yinkernel.git
+git clone https://github.com/yac0v0/yinkernel.git
 cd yinkernel
 
 # 启动宿主示例（内核 + 官方前端包），浏览器打开 http://127.0.0.1:8765
@@ -77,4 +77,4 @@ curl -X POST http://127.0.0.1:8765/api/plugins/subscribe \
 
 返回的 outcomes 逐条给出每个插件的识别格式、是否装上和失败原因。
 
-MIT 全开源，靠赞助维护。如果你也在做需要音乐模块的 App，或者手里有识别不了的音源格式，欢迎来仓库提 issue：https://github.com/ya-chang/yinkernel
+MIT 全开源，靠赞助维护。如果你也在做需要音乐模块的 App，或者手里有识别不了的音源格式，欢迎来仓库提 issue：https://github.com/yac0v0/yinkernel

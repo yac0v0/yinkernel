@@ -8,10 +8,10 @@
 
 说清边界：内核不内置任何音源，开箱能播的只有 Archive.org 这类合法源，平台歌曲靠用户自己导入插件/订阅。一起听还没做，咪咕歌单导入不通（会明确报错），都写在 README 里了，不藏。
 
-MIT 开源：https://github.com/ya-chang/yinkernel
+MIT 开源：https://github.com/yac0v0/yinkernel
 
 有 Rust 环境的话三行跑起来：
-git clone https://github.com/ya-chang/yinkernel.git && cd yinkernel && cargo run -p music-host-web
+git clone https://github.com/yac0v0/yinkernel.git && cd yinkernel && cargo run -p music-host-web
 然后打开 http://127.0.0.1:8765
 
 手里有识别不了的音源格式，欢迎提 issue，我拿真实格式补兼容。
@@ -24,7 +24,7 @@ git clone https://github.com/ya-chang/yinkernel.git && cd yinkernel && cargo run
 
 合规先讲清：不内置任何音源，播放源由用户自己导入插件/订阅，开箱只有 Archive.org 等合法源。一起听未做、咪咕歌单导入不通，如实标注。
 
-仓库（MIT）：https://github.com/ya-chang/yinkernel
+仓库（MIT）：https://github.com/yac0v0/yinkernel
 快速开始：git clone 后 cargo run -p music-host-web，打开 http://127.0.0.1:8765
 
 演示视频随后发，识别不了的音源格式欢迎评论区/issue 丢给我。

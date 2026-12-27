@@ -29,12 +29,12 @@
 
 MIT 全开源，靠赞助维护（赞助方式还没挂，先把东西做好）。
 
-仓库：https://github.com/ya-chang/yinkernel
+仓库：https://github.com/yac0v0/yinkernel
 
 快速开始（需要 Rust 工具链，命令实跑过）：
 
 ```bash
-git clone https://github.com/ya-chang/yinkernel.git
+git clone https://github.com/yac0v0/yinkernel.git
 cd yinkernel
 cargo run -p music-host-web
 # 浏览器打开 http://127.0.0.1:8765

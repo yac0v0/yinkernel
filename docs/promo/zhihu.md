@@ -38,12 +38,12 @@ Rust 内核加 JS/TS、C、Python 三套绑定都真实跑通了；官方前端�
 
 没做的也直说：一起听是第二版的事；YesPlayMusic 插件还没适配；Subsonic/Jellyfin/WebDAV 这类自建曲库的原生适配器在规划中——那是另一条合法路线，我挺想做的；官方前端包还没有添加音源的面板，目前走宿主的订阅导入 API。
 
-MIT 全开源，靠赞助维护。仓库：https://github.com/ya-chang/yinkernel
+MIT 全开源，靠赞助维护。仓库：https://github.com/yac0v0/yinkernel
 
 想自己跑跑看的话（需要 Rust 工具链）：
 
 ```bash
-git clone https://github.com/ya-chang/yinkernel.git
+git clone https://github.com/yac0v0/yinkernel.git
 cd yinkernel
 cargo run -p music-host-web
 # 浏览器打开 http://127.0.0.1:8765
