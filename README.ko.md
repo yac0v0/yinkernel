@@ -75,7 +75,7 @@ Rust 툴체인(`cargo`)이 필요합니다. 아래 명령은 모두 실제로 �
 
 ```bash
 # 1. 클론
-git clone https://github.com/ya-chang/yinkernel.git
+git clone https://github.com/yac0v0/yinkernel.git
 cd yinkernel
 
 # 2. 호스트 예제 실행(커널 + 공식 프론트엔드 패키지)

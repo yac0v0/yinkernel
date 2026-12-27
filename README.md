@@ -75,7 +75,7 @@
 
 ```bash
 # 1. 克隆
-git clone https://github.com/ya-chang/yinkernel.git
+git clone https://github.com/yac0v0/yinkernel.git
 cd yinkernel
 
 # 2. 启动宿主示例（内核 + 官方前端包），浏览器打开 http://127.0.0.1:8765

@@ -75,7 +75,7 @@ Rust ツールチェーン（`cargo`）が必要です。以下のコマンド�
 
 ```bash
 # 1. クローン
-git clone https://github.com/ya-chang/yinkernel.git
+git clone https://github.com/yac0v0/yinkernel.git
 cd yinkernel
 
 # 2. ホストサンプルを起動（カーネル + 公式フロントエンドパッケージ）

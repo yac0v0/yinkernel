@@ -16,8 +16,8 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/ya-chang/yinkernel"
-authors = ["ya-chang"]
+repository = "https://github.com/yac0v0/yinkernel"
+authors = ["yac0v0"]
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -75,7 +75,7 @@ Requires a Rust toolchain (`cargo`). All commands below were actually run and ve
 
 ```bash
 # 1. Clone
-git clone https://github.com/ya-chang/yinkernel.git
+git clone https://github.com/yac0v0/yinkernel.git
 cd yinkernel
 
 # 2. Start the host example (kernel + official frontend package),
