@@ -1,38 +1,35 @@
-# Tauri 宿主骨架
+# Tauri 宿主示例
 
 同一前端包（`frontend/default`）+ 同一内核 crate，桌面宿主形态。
+2026-12-27 已在 Linux 真实编译+无头启动+真实搜索取链验证，
+产物 9.6 MB，详见 `docs/reports/TAURI-REPORT.md`。
 
-## 运行（需 Tauri 构建环境）
+## 运行
+
+Linux 先装系统依赖：
 
 ```bash
-cargo install tauri-cli --version "^2"
-cd examples/host-tauri
-cargo tauri dev
+sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev pkg-config
+cd examples/host-tauri/src-tauri
+cargo build --release
+./target/release/music-host-tauri
+# 无头自测（真实搜索+取链，不开窗口）：
+MUSIC_TAURI_SELFTEST=1 ./target/release/music-host-tauri
 ```
 
-## 前端桥接说明
+或用 tauri-cli：`cargo install tauri-cli --version "^2"` 后在
+`examples/host-tauri` 执行 `cargo tauri dev`。
 
-Web 宿主里前端调 `fetch('/api/search?...')`；Tauri 里没有 HTTP 服务，
-宿主需在页面加载前注入桥，把同样的调用转成 Tauri command：
+## transport 抽象
 
-```js
-// 宿主注入（示意）：拦截前端包的 /api/* fetch，转发到 invoke
-const { invoke } = window.__TAURI__.core;
-window.MusicCore = {
-  search: (q, limit) => invoke('search', { q, limit }),
-  playUrl: song => invoke('play_url', { song }),
-  lyric: song => invoke('lyric', { song }),
-  sources: () => invoke('sources'),
-};
-```
+前端包内置 transport 层：web 宿主走 HTTP `/api/*`，Tauri 检测到
+`window.__TAURI__` 自动走 invoke command（sources/search/play_url/lyric/
+playlist_import/playlist_import_file/playlist_export），与 host-web
+同名同语义，换宿主前端零改动。
 
-当前前端包直接用 fetch 调 Web 宿主 API；Tauri 接入时二选一：
-给前端包加一层 transport 抽象（fetch / invoke 自动切换），或在 Tauri
-里起一个本地 HTTP 服务复用 host-web 的路由。前者是正式方案，待做。
+## 如实标注
 
-## 未验证（如实）
-
-- 本骨架未在本机编译：本机无 webkit2gtk / tauri-cli 环境。
-- 代码按 Tauri 2 API 编写（State、command、generate_handler），
-  插件路径打包时需改为 resource_dir。
-- 内核逻辑与 host-web 完全一致且已实测，风险只在 Tauri 壳层。
+- 窗口内 invoke 未做自动化点击验证；command 与自测同路径。
+- 示例插件路径开发期相对仓库，打包需改 resource_dir。
+- 未做 bundle（deb/AppImage）；Windows/macOS 未验证。

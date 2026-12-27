@@ -169,12 +169,37 @@ const fmt = s => isFinite(s) ? String(Math.floor(s/60)).padStart(2,'0')+':'+Stri
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function setStatus(t){ $('status').textContent = t; }
 
+
+// transport 抽象：同一前端包，web 宿主走 HTTP /api/*，Tauri 宿主走 invoke command。
+// Tauri 注入 window.__TAURI__（withGlobalTauri）或 __TAURI_INTERNALS__ 时自动切换。
+const IS_TAURI = !!(window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke);
+const tauriInvoke = (cmd, args) => (window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__.invoke)(cmd, args);
+const HTTP_ROUTES = {
+  sources: () => ['/api/sources'],
+  search: a => ['/api/search?q=' + encodeURIComponent(a.q) + '&limit=' + (a.limit ?? 10) + (a.platform ? '&platform=' + encodeURIComponent(a.platform) : '')],
+  playUrl: a => ['/api/play-url?fallback=' + (a.fallback ? '1' : '0') + '&song=' + encodeURIComponent(JSON.stringify(a.song))],
+  lyric: a => ['/api/lyric?song=' + encodeURIComponent(JSON.stringify(a.song))],
+  playlistImport: a => ['/api/playlist/import', a],
+  playlistImportFile: a => ['/api/playlist/import-file', a],
+  playlistExport: a => ['/api/playlist/export', a],
+};
+const TAURI_COMMANDS = {sources:'sources', search:'search', playUrl:'play_url', lyric:'lyric',
+  playlistImport:'playlist_import', playlistImportFile:'playlist_import_file', playlistExport:'playlist_export'};
+async function api(name, args = {}){
+  if(IS_TAURI) return tauriInvoke(TAURI_COMMANDS[name], args);
+  const [url, body] = HTTP_ROUTES[name](args);
+  const resp = body === undefined ? await fetch(url)
+    : await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  return resp.json();
+}
+window.MusicCore = {api, isTauri: IS_TAURI};
+
 const PLATFORM_LABELS = {wy:'网易云', tx:'QQ音乐', kg:'酷狗', kw:'酷我', mg:'咪咕', local:'本地'};
 const labelOf = p => PLATFORM_LABELS[p] || p;
 
 async function loadPlatforms(){
   try{
-    const {sources} = await (await fetch('/api/sources')).json();
+    const {sources} = await api('sources');
     // 平台行：全部 + 五平台（按固定顺序）+ 其他音源；仅取链源（lx:）不进筛选行
     const order = ['wy','tx','kg','kw','mg'];
     const plats = order.filter(p => sources.includes(p));
@@ -195,8 +220,7 @@ async function search(){
   if(!q) return;
   setStatus('搜索中…');
   try{
-    const plat = platform !== '全部' ? '&platform=' + encodeURIComponent(platform) : '';
-    const data = await (await fetch('/api/search?q=' + encodeURIComponent(q) + '&limit=10' + plat)).json();
+    const data = await api('search', {q, limit: 10, platform: platform !== '全部' ? platform : null});
     songs = data.songs || [];
     setStatus(`搜到 ${songs.length} 首` + (data.errors?.length ? `（${data.errors.map(e=>e.source+' 失败').join('；')}）` : ''));
     render();
@@ -226,7 +250,7 @@ async function playAt(i){
   render();
   setStatus('解析播放地址…');
   try{
-    const data = await (await fetch('/api/play-url?fallback=1&song=' + encodeURIComponent(JSON.stringify(s)))).json();
+    const data = await api('playUrl', {song: s, fallback: true});
     if(!data.url) throw new Error(data.error || '无播放地址');
     audio.src = data.url;
     await audio.play();
@@ -240,7 +264,7 @@ async function loadLyric(s){
   lyricLines = [];
   $('lyrics').innerHTML = '<div class="empty">歌词加载中…</div>';
   try{
-    const data = await (await fetch('/api/lyric?song=' + encodeURIComponent(JSON.stringify(s)))).json();
+    const data = await api('lyric', {song: s});
     lyricLines = data.lyric?.lines || [];
   }catch(e){ /* 歌词失败不影响播放 */ }
   if(!lyricLines.length){
@@ -296,10 +320,7 @@ async function importPlaylist(){
   try{
     const body = {input};
     if(PLATFORM_LABELS[platform]) body.platform = platform;
-    const data = await (await fetch('/api/playlist/import', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(body),
-    })).json();
+    const data = await api('playlistImport', body);
     if(!data.playlist) throw new Error(data.error || '导入失败');
     applyPlaylist(data.playlist, data.via);
   }catch(e){ setStatus('歌单导入失败：' + e.message); }
@@ -314,10 +335,7 @@ $('importFile').addEventListener('change', async e => {
   if(!file) return;
   setStatus('导入歌单文件中…');
   try{
-    const data = await (await fetch('/api/playlist/import-file', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({content: await file.text()}),
-    })).json();
+    const data = await api('playlistImportFile', {content: await file.text()});
     if(!data.playlist) throw new Error(data.error || '导入失败');
     applyPlaylist(data.playlist, data.via);
   }catch(err){ setStatus('歌单文件导入失败：' + err.message); }
@@ -329,10 +347,7 @@ $('exportBtn').onclick = async () => {
       ? currentPlaylist
       : {id: 'local-' + Date.now(), source: 'local', title: '我的歌单',
          cover_url: null, description: null, creator: null, songs};
-    const data = await (await fetch('/api/playlist/export', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({playlist}),
-    })).json();
+    const data = await api('playlistExport', {playlist});
     if(!data.content) throw new Error(data.error || '导出失败');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([data.content], {type: 'application/json'}));

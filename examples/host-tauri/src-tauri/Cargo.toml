@@ -2,20 +2,32 @@
 name = "music-host-tauri"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+description = "音核 YinKernel Tauri 宿主示例：同一前端包 + 同一内核"
 
-# 注意：本 crate 不在 workspace members 里（需要 Tauri 构建环境），
-# 在装有 tauri-cli 的机器上于 examples/host-tauri 目录执行 cargo tauri dev。
+# 注意：本 crate 不在根 workspace members 里（需要 Tauri 系统依赖：
+# Linux 需 libwebkit2gtk-4.1-dev 等），在 examples/host-tauri/src-tauri
+# 目录执行 cargo build / cargo tauri dev。
 [workspace]
 
 [dependencies]
 music-core = { path = "../../../crates/music-core" }
 source-archive = { path = "../../../crates/source-archive" }
 plugin-musicfree = { path = "../../../crates/plugin-musicfree" }
-anyhow = { workspace = true }
-tokio = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+plugin-lx = { path = "../../../crates/plugin-lx" }
+search-platforms = { path = "../../../crates/search-platforms" }
+anyhow = "1"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip"] }
 tauri = { version = "2", features = [] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

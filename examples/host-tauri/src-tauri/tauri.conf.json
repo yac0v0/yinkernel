@@ -1,15 +1,26 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "音乐模块宿主示例",
+  "productName": "音核宿主示例",
   "version": "0.1.0",
-  "identifier": "be.lxi.music-host-example",
+  "identifier": "be.lxi.yinkernel-host-example",
   "build": {
     "frontendDist": "../../../frontend/default"
   },
   "app": {
     "windows": [
-      { "title": "音乐模块", "width": 860, "height": 980 }
-    ]
+      {
+        "title": "音乐模块",
+        "width": 860,
+        "height": 980
+      }
+    ],
+    "withGlobalTauri": true
   },
-  "bundle": { "active": true, "targets": "all" }
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.png"
+    ]
+  }
 }
