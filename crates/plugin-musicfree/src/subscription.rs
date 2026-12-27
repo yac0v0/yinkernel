@@ -6,6 +6,11 @@
 //!
 //! 支持 http(s):// 与 file:// / 本地路径（本地清单方便离线包与测试）。
 
+use crate::manifest::{
+    detect_plugin_format, parse_manifest as parse_any_manifest, parse_mygo_install,
+    parse_mygo_plugin_json, wrap_ceru_v1, ManifestFormat, PluginFormat,
+};
+pub use crate::manifest::{ManifestItem, ParsedManifest};
 use crate::{MusicFreePlugin, PluginConfig, PluginMeta};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -17,15 +22,6 @@ pub struct SubscriptionSource {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ManifestItem {
-    pub name: Option<String>,
-    pub url: String,
-    pub version: Option<String>,
-    pub author: Option<String>,
-    pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledPlugin {
     pub platform: String,
     pub version: String,
@@ -33,6 +29,9 @@ pub struct InstalledPlugin {
     pub src_url: Option<String>,
     /// 来自哪个订阅源（单插件直装为 None）
     pub subscription_url: Option<String>,
+    /// 插件生态格式（旧存档无此字段时按 MusicFree）
+    #[serde(default = "default_plugin_format")]
+    pub format: PluginFormat,
     pub code: String,
 }
 
@@ -40,6 +39,8 @@ pub struct InstalledPlugin {
 pub struct ImportOutcome {
     pub url: String,
     pub ok: bool,
+    /// 识别出的插件格式（识别失败为 None）
+    pub format: Option<PluginFormat>,
     pub platform: Option<String>,
     pub version: Option<String>,
     pub error: Option<String>,
@@ -53,6 +54,8 @@ pub struct UpdateInfo {
     pub has_update: bool,
     pub error: Option<String>,
 }
+
+fn default_plugin_format() -> PluginFormat { PluginFormat::MusicFree }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Persisted {
@@ -141,31 +144,28 @@ impl SubscriptionManager {
         Ok(self.client.get(url).send().await?.error_for_status()?.text().await?)
     }
 
-    /// 解析订阅清单。顶层 {plugins:[...]} 或裸数组都收。
-    pub fn parse_manifest(text: &str) -> anyhow::Result<Vec<ManifestItem>> {
-        let value: serde_json::Value = serde_json::from_str(text)?;
-        let items = if let Some(arr) = value.as_array() {
-            arr.clone()
-        } else {
-            value.get("plugins").and_then(|p| p.as_array()).cloned()
-                .ok_or_else(|| anyhow::anyhow!("订阅清单缺少 plugins 数组"))?
-        };
-        let mut out = Vec::new();
-        for item in items {
-            let Some(url) = item.get("url").and_then(|u| u.as_str()) else { continue };
-            let s = |k: &str| item.get(k).and_then(|v| v.as_str()).map(|v| v.to_string());
-            out.push(ManifestItem {
-                name: s("name"), url: url.to_string(), version: s("version"),
-                author: s("author"), description: s("description"),
-            });
-        }
-        Ok(out)
+    /// 解析任意生态订阅清单（MusicFree/Baka/Ceru/通用自动识别）。
+    pub fn parse_manifest(text: &str, base_url: &str) -> anyhow::Result<ParsedManifest> {
+        parse_any_manifest(text, base_url)
     }
 
     /// 预检 + 安装单个插件代码。同 platform 已装则替换（更新语义）。
+    /// 先识别生态格式：MusicFree 直接装；Ceru v1 自动包装为仅取链源；
+    /// 洛雪脚本应走 plugin-lx 加载器；其余格式明确报不支持，不硬跑。
     pub fn install_code(&mut self, code: String, subscription_url: Option<String>)
         -> anyhow::Result<PluginMeta>
     {
+        let format = detect_plugin_format(&code);
+        let code = match format {
+            PluginFormat::MusicFree | PluginFormat::Unknown => code,
+            PluginFormat::CeruV1 => wrap_ceru_v1(&code),
+            PluginFormat::Lx => anyhow::bail!(
+                "识别为{}：请用洛雪取链加载器（plugin-lx）导入，不走 MusicFree 通道",
+                format.label()),
+            other => anyhow::bail!(
+                "识别为{}：内核暂未支持该插件契约（清单可解析，运行待适配）",
+                other.label()),
+        };
         let meta = MusicFreePlugin::precheck(&code)?;
         let platform = meta.platform.clone().unwrap_or_default();
         self.installed.retain(|p| p.platform != platform);
@@ -175,6 +175,7 @@ impl SubscriptionManager {
             author: meta.author.clone(),
             src_url: meta.src_url.clone(),
             subscription_url,
+            format,
             code,
         });
         self.persist();
@@ -187,37 +188,107 @@ impl SubscriptionManager {
         self.install_code(code, None)
     }
 
-    /// 导入一个订阅：拉清单 -> 逐个下载 -> 预检 -> 安装。
-    /// 单个插件失败不拖垮整体，结果逐条报告。订阅源自动登记。
+    /// 导入一个订阅：识别生态 -> 拉清单 -> 逐个下载 -> 预检 -> 安装。
+    /// 支持 MusicFree/Baka/Ceru/通用清单与 MyGO 安装协议链接。
+    /// 单个插件失败不拖垮整体，结果逐条报告（含识别出的格式）。订阅源自动登记。
     pub async fn import_subscription(&mut self, name: &str, url: &str)
         -> anyhow::Result<Vec<ImportOutcome>>
     {
+        // MyGO 协议：解析仓库 -> 拉 plugin.json 元信息 -> 入口文件尝试安装
+        if let Some(mygo) = parse_mygo_install(url) {
+            self.add_source(name.to_string(), url.to_string());
+            let mut last_err = String::new();
+            for json_url in &mygo.plugin_json_urls {
+                match self.fetch_text(json_url).await
+                    .and_then(|t| parse_mygo_plugin_json(&t))
+                {
+                    Ok(meta) => {
+                        let entry = meta.entry.as_deref().unwrap_or("index.js");
+                        let entry_url = resolve_relative(json_url, entry);
+                        let outcome = match self.fetch_text(&entry_url).await {
+                            Ok(code) => {
+                                let format = detect_plugin_format(&code);
+                                match self.install_code(code, Some(url.to_string())) {
+                                    Ok(m) => ImportOutcome {
+                                        url: entry_url, ok: true, format: Some(format),
+                                        platform: m.platform,
+                                        version: Some(m.version), error: None,
+                                    },
+                                    Err(e) => ImportOutcome {
+                                        url: entry_url, ok: false, format: Some(format),
+                                        platform: meta.name.clone(),
+                                        version: meta.version.clone(),
+                                        error: Some(format!("{e:#}")),
+                                    },
+                                }
+                            }
+                            Err(e) => ImportOutcome {
+                                url: entry_url, ok: false,
+                                format: Some(PluginFormat::MyGo),
+                                platform: meta.name.clone(),
+                                version: meta.version.clone(),
+                                error: Some(format!("拉取入口失败: {e:#}")),
+                            },
+                        };
+                        return Ok(vec![outcome]);
+                    }
+                    Err(e) => last_err = format!("{e:#}"),
+                }
+            }
+            anyhow::bail!("MyGO 仓库 {} 的 plugin.json 拉取失败: {last_err}", mygo.repo);
+        }
+
         let text = self.fetch_text(url).await?;
-        let items = Self::parse_manifest(&text)?;
+        let parsed = Self::parse_manifest(&text, url)?;
         self.add_source(name.to_string(), url.to_string());
         let mut outcomes = Vec::new();
-        for item in items {
-            // 相对 url 按清单位置解析（本地清单常见）
-            let plugin_url = resolve_relative(url, &item.url);
+        for item in parsed.items {
+            let plugin_url = item.url.clone();
             let outcome = match self.fetch_text(&plugin_url).await {
-                Ok(code) => match self.install_code(code, Some(url.to_string())) {
-                    Ok(meta) => ImportOutcome {
-                        url: plugin_url, ok: true,
-                        platform: meta.platform, version: Some(meta.version), error: None,
-                    },
-                    Err(e) => ImportOutcome {
-                        url: plugin_url, ok: false, platform: None, version: None,
-                        error: Some(format!("{e:#}")),
-                    },
-                },
+                Ok(code) => {
+                    let format = detect_plugin_format(&code);
+                    match self.install_code(code, Some(url.to_string())) {
+                        Ok(meta) => ImportOutcome {
+                            url: plugin_url, ok: true, format: Some(format),
+                            platform: meta.platform, version: Some(meta.version),
+                            error: None,
+                        },
+                        Err(e) => ImportOutcome {
+                            url: plugin_url, ok: false, format: Some(format),
+                            platform: None, version: None,
+                            error: Some(format!("{e:#}")),
+                        },
+                    }
+                }
                 Err(e) => ImportOutcome {
-                    url: plugin_url, ok: false, platform: None, version: None,
-                    error: Some(format!("{e:#}")),
+                    url: plugin_url, ok: false, format: None, platform: None,
+                    version: None, error: Some(format!("{e:#}")),
                 },
             };
             outcomes.push(outcome);
         }
         Ok(outcomes)
+    }
+
+    /// 只解析清单不安装：给前端预览订阅内容与生态格式用。
+    pub async fn preview_subscription(&self, url: &str)
+        -> anyhow::Result<ParsedManifest>
+    {
+        if let Some(mygo) = parse_mygo_install(url) {
+            return Ok(ParsedManifest {
+                format: ManifestFormat::MyGo,
+                description: Some(format!("MyGO 插件仓库 {}", mygo.repo)),
+                items: vec![ManifestItem {
+                    name: Some(mygo.repo.clone()),
+                    url: mygo.plugin_json_urls[0].clone(),
+                    version: None, author: None, description: None,
+                    id: Some(mygo.repo), qualities: vec![], sha256: None,
+                    format: ManifestFormat::MyGo, manifest_version: None,
+                }],
+            });
+        }
+        let text = self.fetch_text(url).await?;
+        Self::parse_manifest(&text, url)
     }
 
     /// 同步所有订阅源（重新导入，版本更新的会被替换）。
@@ -423,5 +494,47 @@ mod tests {
         assert!(mgr2.installed().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn ceru_v1_plugin_wrapped_and_playable() {
+        // 自写 Ceru v1 格式插件（合法演示源，不联网计算取链）
+        let code = r#"
+            const pluginInfo = { name: "CeruDemo", author: "tester", version: "1.0.0" };
+            const sources = { kw: { name: "酷我", qualitys: ["128k", "320k", "flac"] } };
+            async function musicUrl(source, musicInfo, quality) {
+              return "https://example.com/" + source + "/" + musicInfo.id + "-" + quality + ".mp3";
+            }
+            async function getLyric(source, musicInfo) {
+              return { lyric: "[00:01.00]hello ceru" };
+            }
+            module.exports = { pluginInfo, sources, musicUrl, getLyric };
+        "#.to_string();
+        let mut mgr = SubscriptionManager::new(None).unwrap();
+        let meta = mgr.install_code(code, None).unwrap();
+        assert_eq!(meta.platform.as_deref(), Some("CeruDemo"));
+        assert_eq!(mgr.installed()[0].format, PluginFormat::CeruV1);
+        let plugin = mgr.load_installed("CeruDemo").unwrap();
+        let song = music_core::Song {
+            id: "42".into(), source: "kw".into(), title: "t".into(),
+            artist: "a".into(), album: None, duration_secs: None,
+            cover_url: None, extra: serde_json::json!({"id": "42", "source": "kw"}),
+        };
+        let url = plugin.play_url(&song).await.unwrap();
+        assert_eq!(url, "https://example.com/kw/42-320k.mp3");
+        let lyric = plugin.lyric(&song).await.unwrap().unwrap();
+        assert_eq!(lyric.lines[0].text, "hello ceru");
+    }
+
+    #[test]
+    fn unsupported_formats_rejected_with_label() {
+        let mut mgr = SubscriptionManager::new(None).unwrap();
+        let err = mgr.install_code(
+            "export default definePlugin({ manifest: { manifestVersion: 2, provides: {} } });".into(),
+            None).unwrap_err();
+        assert!(format!("{err:#}").contains("Ceru v2/v3"), "{err:#}");
+        let err = mgr.install_code(
+            "const { EVENT_NAMES, on, send } = globalThis.lx; on(EVENT_NAMES.request, () => {}); send(EVENT_NAMES.inited, {});".into(),
+            None).unwrap_err();
+        assert!(format!("{err:#}").contains("洛雪"), "{err:#}");
     }
 }

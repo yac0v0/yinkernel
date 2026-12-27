@@ -12,6 +12,7 @@
 
 use async_trait::async_trait;
 
+pub mod manifest;
 pub mod subscription;
 use music_core::{Lyric, LyricLine, Playlist, Song, Source};
 use serde::Deserialize;
