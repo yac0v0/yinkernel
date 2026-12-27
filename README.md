@@ -1,6 +1,12 @@
-# 音核 YinKernel
+# 音核 YinKernel — 可嵌入的音乐内核 SDK（MusicFree / 洛雪兼容 · Rust）
 
-可嵌入的音乐内核 SDK：内核管音源、搜索、播放、歌单、歌词，开发者把内核接进自己的 App，只写或换前端改样子，即开即用。不是又一个播放器，是播放器底座。
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-2021-orange.svg)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-blue.svg)](#快速开始)
+[![MusicFree 兼容](https://img.shields.io/badge/MusicFree-兼容-purple.svg)](docs/SOURCE-FORMATS.md)
+[![洛雪兼容](https://img.shields.io/badge/洛雪%20LX-兼容-teal.svg)](docs/SOURCE-FORMATS.md)
+
+**音核 YinKernel 是一个可嵌入的音乐内核 SDK**：Rust 内核管音源、聚合搜索、播放队列、歌单导入、歌词与自动换源，兼容 MusicFree 插件、洛雪（LX Music）音源脚本、Baka、Ceru、MyGO 等多生态格式；开发者把内核接进自己的 App，只写或换前端改样子，即开即用。不是又一个播放器，是播放器底座。
 
 典型场景：酒馆/社交类 App 想单开一个音乐模块，让用户听歌、以后和好友或 AI 一起听——接入音核即可，不用自己对接各大平台、不用写播放队列和歌词解析，前端样式还能让 AI 按约定生成新包。
 
@@ -14,7 +20,20 @@
 
 截图里平台行是内核自有搜索层（网易云/QQ音乐/酷狗/酷我/咪咕只查元数据与歌词）加 Archive.org 合法源。平台歌曲的播放地址由用户导入的插件解析，内核不内置任何第三方音源（见合规声明）。
 
-## 特性
+## 特性总览
+
+| 能力 | 说明 |
+|---|---|
+| 🎵 聚合搜索 | 五平台元数据 + 插件源并发搜索、去重、失败隔离 |
+| 🔌 多生态兼容 | MusicFree / 洛雪 / Baka / Ceru / MyGO 插件与订阅清单自动识别 |
+| 🔁 自动换源 | 取链失败自动试下一候选并探测音频流 |
+| 📋 歌单导入 | 网易云/QQ/酷狗/酷我公开歌单链接导入、本地文件往返 |
+| 🎤 同步歌词 | 多时间戳、翻译对齐、滚动高亮 |
+| 🧩 多语言绑定 | Rust / JS-TS / C ABI / Python |
+| 🎨 前端包 | 千千静听布局 Win7 Aero 风格，桌面/移动双版，换包换样子 |
+| 🔒 合规边界 | 不内置、不分发第三方音源，插件由用户导入、沙箱运行 |
+
+## 特性细节
 
 - **MusicFree 插件兼容**：QuickJS 沙箱加载现有 MusicFree 插件生态（8 个内置包垫片、Promise 桥、cookie/storage 隔离），订阅清单导入、预检、版本更新
 - **洛雪取链兼容**：加载洛雪音源脚本取播放地址（事件总线、lx.request、crypto/buffer/zlib 宿主 API）
