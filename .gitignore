@@ -7,3 +7,25 @@ __pycache__/
 .DS_Store
 *.log
 .env
+
+# Tauri bundle outputs (deb/AppImage/dmg/nsis/msi land under target/, listed
+# explicitly so copies moved elsewhere stay out of git too)
+examples/host-tauri/src-tauri/target/release/bundle/
+*.deb
+*.AppImage
+*.dmg
+*.msi
+*-setup.exe
+
+# Generated icons: scripts/gen-icon.py regenerates all of these from scratch
+# (icon.png stays tracked as the 512px source; the rest are build inputs).
+examples/host-tauri/src-tauri/icons/32x32.png
+examples/host-tauri/src-tauri/icons/128x128.png
+examples/host-tauri/src-tauri/icons/128x128@2x.png
+examples/host-tauri/src-tauri/icons/icon.ico
+examples/host-tauri/src-tauri/icons/icon.icns
+
+# Local Tauri CLI install, if someone installs it into the example instead
+# of /tmp or globally
+examples/host-tauri/package.json
+examples/host-tauri/package-lock.json
