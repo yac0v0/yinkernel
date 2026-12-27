@@ -1,0 +1,13 @@
+{
+  "author": "music-core",
+  "description": "官方默认前端包（Win7 Aero 千千静听布局，数值定版 tokens.json，真搜真播）",
+  "entry": "index.html",
+  "name": "default",
+  "uses": [
+    "search",
+    "play",
+    "queue",
+    "lyric"
+  ],
+  "version": "0.2.0"
+}

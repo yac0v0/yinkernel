@@ -1,0 +1,15 @@
+[package]
+name = "music-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "音核命令行示例"
+
+[dependencies]
+music-core = { path = "../../crates/music-core" }
+source-archive = { path = "../../crates/source-archive" }
+source-local = { path = "../../crates/source-local" }
+plugin-musicfree = { path = "../../crates/plugin-musicfree" }
+anyhow = { workspace = true }
+tokio = { workspace = true }

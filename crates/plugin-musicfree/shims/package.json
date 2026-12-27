@@ -1,0 +1,14 @@
+{
+  "name": "musicfree-shims-build",
+  "private": true,
+  "description": "Build-time only: bundles real npm packages into QuickJS-injectable shims. Versions aligned with MusicFree host builtins.",
+  "dependencies": {
+    "big-integer": "1.6.52",
+    "cheerio": "1.0.0",
+    "crypto-js": "4.2.0",
+    "dayjs": "1.11.13",
+    "esbuild": "^0.24.0",
+    "he": "1.2.0",
+    "qs": "6.13.0"
+  }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "search-platforms"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "音核五平台元数据搜索层（只搜不取链）"
+
+[dependencies]
+music-core = { path = "../music-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+async-trait = { workspace = true }
+anyhow = { workspace = true }
+reqwest = { workspace = true }
+urlencoding = { workspace = true }
+tokio = { workspace = true }

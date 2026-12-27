@@ -1,0 +1,17 @@
+[package]
+name = "plugin-musicfree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "音核 MusicFree 插件加载器（QuickJS 沙箱）"
+
+[dependencies]
+music-core = { path = "../music-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+async-trait = { workspace = true }
+anyhow = { workspace = true }
+reqwest = { workspace = true }
+rquickjs = "0.8"
+tokio = { workspace = true }

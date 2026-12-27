@@ -1,0 +1,21 @@
+[package]
+name = "music-host-tauri"
+version = "0.1.0"
+edition = "2021"
+
+# 注意：本 crate 不在 workspace members 里（需要 Tauri 构建环境），
+# 在装有 tauri-cli 的机器上于 examples/host-tauri 目录执行 cargo tauri dev。
+[workspace]
+
+[dependencies]
+music-core = { path = "../../../crates/music-core" }
+source-archive = { path = "../../../crates/source-archive" }
+plugin-musicfree = { path = "../../../crates/plugin-musicfree" }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { version = "2", features = [] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }

@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/music-core",
+    "crates/source-archive",
+    "crates/source-local",
+    "crates/plugin-musicfree",
+    "crates/plugin-lx",
+    "crates/search-platforms",
+    "crates/music-core-ffi",
+    "examples/cli",
+    "examples/host-web",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/ya-chang/yinkernel"
+authors = ["ya-chang"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+anyhow = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking", "gzip"] }
+urlencoding = "2"

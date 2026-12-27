@@ -1,0 +1,21 @@
+[package]
+name = "music-host-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "音核 Web 宿主示例"
+
+[dependencies]
+music-core = { path = "../../crates/music-core" }
+source-archive = { path = "../../crates/source-archive" }
+plugin-musicfree = { path = "../../crates/plugin-musicfree" }
+plugin-lx = { path = "../../crates/plugin-lx" }
+search-platforms = { path = "../../crates/search-platforms" }
+reqwest = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tiny_http = "0.12"
+urlencoding = { workspace = true }
