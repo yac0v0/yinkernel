@@ -8,7 +8,13 @@ GET /api/sources                          -> {sources: string[]}
 GET /api/search?q=关键词&limit=10          -> {songs: Song[], errors: [{source,error}]}
 GET /api/play-url?song=<Song JSON>        -> {url}
 GET /api/lyric?song=<Song JSON>           -> {lyric: {song_id, lines:[{time_ms,text,translation}]} | null}
+POST /api/playlist/import {input, platform?} -> {playlist: Playlist, via}（分享链接/短链/纯ID；识别不了交插件 importPlaylist）
+POST /api/playlist/import-file {content}  -> {playlist, via}（本地歌单文件）
+POST /api/playlist/export {playlist}      -> {filename, content}（本地歌单文件，往返一致）
 ```
+
+Playlist：`{id, source, title, cover_url, description, creator, songs: Song[]}`，
+导入后曲目就是普通 Song 列表，点播仍走 play-url（fallback=1 取链/换源）。
 
 Song：`{id, source, title, artist, album, duration_secs, cover_url, extra}`，
 整首原样传回 play-url/lyric，extra 扩展字段不丢。

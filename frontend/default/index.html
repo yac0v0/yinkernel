@@ -122,6 +122,13 @@ button:active{background:linear-gradient(180deg,rgba(190,228,210,.95),rgba(215,2
       <input id="q" placeholder="搜歌名或歌手，如 jazz piano / hallelujah" value="jazz piano">
       <button id="go">搜索</button>
     </div>
+    <div class="searchrow">
+      <input id="importInput" placeholder="粘贴歌单分享链接/短链导入（纯 ID 先点下方平台）">
+      <button id="importBtn">导入歌单</button>
+      <button id="importFileBtn">导入文件</button>
+      <button id="exportBtn">导出歌单</button>
+      <input type="file" id="importFile" accept=".json,application/json" hidden>
+    </div>
     <div class="platforms" id="platforms"></div>
   </div>
   <div class="display">
@@ -154,6 +161,7 @@ button:active{background:linear-gradient(180deg,rgba(190,228,210,.95),rgba(215,2
 const $ = id => document.getElementById(id);
 const audio = $('audio');
 let songs = [], filtered = [], current = -1, platform = '全部', mode = 0;
+let currentPlaylist = null;
 const MODES = ['顺序','循环','单曲','随机'];
 let lyricLines = [];
 
@@ -264,6 +272,76 @@ function step(dir){
   if(n < 0) n = 0;
   playAt(n);
 }
+
+function applyPlaylist(playlist, via){
+  currentPlaylist = playlist;
+  songs = playlist.songs || [];
+  current = -1;
+  platform = '全部';
+  $('platforms').querySelectorAll('button').forEach(x =>
+    x.classList.toggle('on', x.dataset.p === '全部'));
+  $('nowTitle').textContent = playlist.title || '导入歌单';
+  $('nowArtist').textContent = playlist.creator || via || '—';
+  $('nowMeta').textContent = '歌单：' + (via || labelOf(playlist.source)) + ' · ' + songs.length + ' 首';
+  $('cover').innerHTML = playlist.cover_url
+    ? `<img src="${esc(playlist.cover_url)}" alt="">` : esc((playlist.title || '♪').slice(0,1));
+  render();
+  setStatus(`已导入《${playlist.title || '歌单'}》（${via || ''}，${songs.length} 首），点曲目播放`);
+}
+
+async function importPlaylist(){
+  const input = $('importInput').value.trim();
+  if(!input){ setStatus('先粘贴歌单分享链接或 ID'); return; }
+  setStatus('导入歌单中…');
+  try{
+    const body = {input};
+    if(PLATFORM_LABELS[platform]) body.platform = platform;
+    const data = await (await fetch('/api/playlist/import', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body),
+    })).json();
+    if(!data.playlist) throw new Error(data.error || '导入失败');
+    applyPlaylist(data.playlist, data.via);
+  }catch(e){ setStatus('歌单导入失败：' + e.message); }
+}
+
+$('importBtn').onclick = importPlaylist;
+$('importInput').addEventListener('keydown', e => { if(e.key === 'Enter') importPlaylist(); });
+$('importFileBtn').onclick = () => $('importFile').click();
+$('importFile').addEventListener('change', async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if(!file) return;
+  setStatus('导入歌单文件中…');
+  try{
+    const data = await (await fetch('/api/playlist/import-file', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({content: await file.text()}),
+    })).json();
+    if(!data.playlist) throw new Error(data.error || '导入失败');
+    applyPlaylist(data.playlist, data.via);
+  }catch(err){ setStatus('歌单文件导入失败：' + err.message); }
+});
+$('exportBtn').onclick = async () => {
+  if(!songs.length){ setStatus('当前列表为空，先搜索或导入歌单再导出'); return; }
+  try{
+    const playlist = currentPlaylist && currentPlaylist.songs === songs
+      ? currentPlaylist
+      : {id: 'local-' + Date.now(), source: 'local', title: '我的歌单',
+         cover_url: null, description: null, creator: null, songs};
+    const data = await (await fetch('/api/playlist/export', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({playlist}),
+    })).json();
+    if(!data.content) throw new Error(data.error || '导出失败');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([data.content], {type: 'application/json'}));
+    a.download = data.filename || 'playlist.yinkernel.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+    setStatus('已导出歌单文件：' + a.download);
+  }catch(e){ setStatus('导出失败：' + e.message); }
+};
 
 $('go').onclick = search;
 $('q').addEventListener('keydown', e => { if(e.key === 'Enter') search(); });

@@ -11,10 +11,10 @@
 | MusicFree | ✅ 解析+导入 | ✅ QuickJS 沙箱全功能 | 主通道 |
 | 洛雪 LX | ✅ 清单解析 | ✅ 取链加载器（plugin-lx） | 只取链，搜索靠内核搜索层 |
 | Baka V1（旧） | ✅ 解析 | ⚠️ 旧 Baka/MusicFree 同族，识别后按 MusicFree 试装 | 上游已归档 |
-| Baka V2 Provider | ✅ 解析（baka-list/catalog） | ❌ 契约未适配，识别后明确报错 | capabilities 声明式，见下 |
+| Baka V2 Provider | ✅ 解析（baka-list/catalog） | ✅ 包装运行（search/media.resolve/lyrics.get/collections） | capabilities 声明式，见下；resolver 绑定/media.video/license/auth 等未接 |
 | Ceru/澜音 v1 | ✅ 解析 | ✅ 自动包装为仅取链源 | musicUrl 契约 |
-| Ceru v2/v3 | ✅ 解析（ceru-sub/ceru-list，含 manifestVersion） | ❌ Provider 契约未适配，明确报错 | definePlugin/ctx.providers |
-| MyGO Music | ✅ 协议链接+plugin.json 解析 | ❌ ESM+host 契约未适配，明确报错 | 文件夹形态 |
+| Ceru v2/v3 | ✅ 解析（ceru-sub/ceru-list，含 manifestVersion） | ✅ 包装运行（tracks.search/resolve/lyrics、playlists） | definePlugin/ctx.providers；页面/账号/socket/server 等未接，明确报错 |
+| MyGO Music | ✅ 协议链接+plugin.json 解析 | ✅ 包装运行（search/stream/lyrics/playlist，fetch 白名单） | 文件夹形态；remote/spawn/网页登录/TS 入口未接，明确报错 |
 | YesPlayMusic 3.x 插件 | ⚠️ GitHub 仓库/zip 形态识别 | ❌ 未适配 | plugin.json+JS，QuickJS |
 | Listen1 | — 无插件生态 | — | 平台 provider 内置在应用里，无第三方格式 |
 | AlgerMusicPlayer | — | — | 内置网易云+LX 脚本导入，无自有格式 |
@@ -50,7 +50,10 @@
 - V2 插件：Provider 声明 capabilities（search/collections.*/discovery.*/
   media.resolve 等），Rust QuickJS 隔离进程运行，无 Node/npm 全局，
   播放 resolver 与 provider 分离可绑定。契约细节在 baka-plugin-dev 仓库，
-  内核尚未适配运行，识别后明确报错不硬跑。
+  内核已包装运行（contracts.rs）：严格校验首行标记/manifest/capabilities 与
+  handler 对应关系，sdk.http/bytes/text/crypto/storage/settings/log/limits 垫齐；
+  resolver 绑定、media.video/license、auth/recognition、sdk.session、
+  x25519/hkdf/chacha20-poly1305、gb18030 解码未接，调用明确报错。
 - V1 旧插件与 MusicFree 同族且已被上游退役；LX 脚本在 Baka 内可直接导入。
 
 ### CeruMusic 澜音
@@ -64,7 +67,10 @@
   同时兼容 LX 事件格式。内核已自动包装为仅取链源运行。
 - v2/v3 插件：单文件 plugin.js 内嵌静态 manifest（manifestVersion 2/3），
   definePlugin + ctx.providers.register，tracks.search/resolve/lyrics 分组契约，
-  ResolveResult 结构化返回，权限声明。内核未适配运行。
+  ResolveResult 结构化返回，权限声明。内核已包装运行：exports.manifest/activate
+  单文件形态与 definePlugin 源码形态、v2 顶层方法与 v3 tracks 分组、
+  ctx.http.create/request+权限 key 校验、storage/config/log/playback.failure；
+  页面 Surface、账号、socket、server、wasm、library、AI 工具调用未接（注册保留不调用或明确报错）。
 
 ### MyGO Music
 - 安装协议：`mygo-music://install-plugin?repo=owner/repo`（开发版 mygo-music-dev://）。
@@ -73,7 +79,9 @@
   minAppVersion/navigation；发布取 Release zip 或源码；topic mygo-music-plugin 上架。
 - 运行时：ESM 导出函数（search/stream/home/lyrics 等），参数对象进、值/Promise 出，
   host 全局提供存储/设置/登录/加密，fetch 受 permissions.network 白名单限制。
-- 内核已支持协议解析+plugin.json 拉取解析，运行契约未适配。
+- 内核已支持协议解析+plugin.json 拉取解析与运行契约包装：ESM 导出函数转收集、
+  host.storage/setting/t/language/crypto、fetch 按 permissions.network 白名单执法；
+  remote 播放、host.spawn/webSignIn/waitForRedirect/openURL、TS 入口未接，明确报错。
 
 ### YesPlayMusic 3.x
 - 插件：plugin.json + 一段 JS，导出函数对应功能，QuickJS 沙箱独立线程，

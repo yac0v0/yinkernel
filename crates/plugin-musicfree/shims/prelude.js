@@ -183,7 +183,15 @@ function URL(url, base) {
   this.hash = m[6] || "";
   this.origin = this.protocol + "//" + this.host;
   this.searchParams = new URLSearchParams(this.search);
-  this.href = this.toString();
+  var self = this;
+  Object.defineProperty(this, "href", {
+    get: function () { return self.toString(); },
+    set: function (v) { var u = new URL(v); Object.assign(self, u); }
+  });
+  Object.defineProperty(this, "search", {
+    get: function () { var q = self.searchParams.toString(); return q ? "?" + q : ""; },
+    set: function (v) { self.searchParams = new URLSearchParams(v); }
+  });
 }
 URL.prototype.toString = function () {
   var s = this.searchParams.toString();
@@ -398,7 +406,10 @@ function __mf_invoke(method, argsJson) {
       __mf_result = { settled: true, ok: true, value: JSON.stringify(v === undefined ? null : v), error: null };
     })
     .catch(function (e) {
-      __mf_result = { settled: true, ok: false, value: null, error: String((e && e.stack) || e) };
+      __mf_result = { settled: true, ok: false, value: null,
+        error: String((e && e.message) || e)
+          + (e && e.code ? " [code=" + e.code + "]" : "")
+          + (e && e.stack ? "\n" + e.stack : "") };
     });
 }
 function __mf_meta() {

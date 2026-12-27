@@ -31,6 +31,9 @@ sources.push(Arc::new(MusicFreePlugin::from_code("user-plugin".into(), code, Plu
 | `GET /api/play-url?song=<Song JSON>` | 解析可直接播放的地址，返回 `{url}` |
 | `GET /api/lyric?song=<Song JSON>` | 同步歌词，返回 `{lyric: {lines:[{time_ms,text}]} \| null}` |
 | `GET /api/sources` | 已接入音源（平台行）列表 |
+| `POST /api/playlist/import` `{input, platform?}` | 歌单导入：平台分享链接（含分享文案/短链）/纯 ID（带 platform）走内核公开元数据，识别不了的链接交给 MusicFree 插件 importPlaylist/importMusicSheet；返回 `{playlist, via}`，失败明示原因 |
+| `POST /api/playlist/import-file` `{content}` | 导入本地歌单文件（yinkernel-playlist JSON） |
+| `POST /api/playlist/export` `{playlist}` | 导出本地歌单文件，返回 `{filename, content}`，与导入往返一致 |
 
 Song 模型：`{id, source, title, artist, album, duration_secs, cover_url, extra}`。
 `extra` 是不透明扩展袋子，前端把整首 Song 原样传回，插件埋的
@@ -43,7 +46,7 @@ hash/mid 等字段不丢。Tauri 宿主把同样的四个调用做成 command �
 `tokens.json`）静态托管或打包进 App。换样子 = 换前端包，宿主不用改、
 不用重新编译；前端包只调上面三个 API，AI 也能按约定生成新包。
 
-前端已实现：聚合搜索、平台筛选、点歌真播放（audio 元素）、
+前端已实现：聚合搜索、平台筛选、歌单链接/文件导入与导出、点歌真播放（audio 元素）、
 进度拖动、暂停/切歌、四种播放模式、音量、歌词滚动高亮。
 
 ## 跑起来看

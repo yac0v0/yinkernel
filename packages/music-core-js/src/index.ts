@@ -27,7 +27,22 @@ export interface Playlist {
   id: string;
   source: string;
   title: string;
+  cover_url: string | null;
+  description: string | null;
+  creator: string | null;
   songs: Song[];
+}
+
+export interface PlaylistImportResult {
+  playlist: Playlist;
+  /** 导入通道，如 "网易云公开歌单" / "插件 xxx" / "本地歌单文件" */
+  via: string;
+}
+
+export interface PlaylistExportResult {
+  filename: string;
+  /** 本地歌单文件内容（yinkernel-playlist JSON），存盘后可 importPlaylistFile 导回 */
+  content: string;
 }
 
 export interface LyricLine {
@@ -221,6 +236,32 @@ export class MusicCoreClient {
   /** POST /api/plugins/subscribe — 导入订阅（预检+安装，立即组装进音源） */
   async subscribePlugin(url: string, name?: string, signal?: AbortSignal): Promise<SubscribeResult> {
     return this.post<SubscribeResult>("/api/plugins/subscribe", { url, name }, signal);
+  }
+
+  /**
+   * POST /api/playlist/import — 歌单链接/ID 导入。
+   * 平台分享链接（含分享文案、短链）走内核公开元数据；纯 ID 需传 platform；
+   * 识别不了的链接交给已装 MusicFree 插件 importPlaylist/importMusicSheet。
+   */
+  async importPlaylist(
+    input: string,
+    options: { platform?: string; signal?: AbortSignal } = {},
+  ): Promise<PlaylistImportResult> {
+    return this.post<PlaylistImportResult>(
+      "/api/playlist/import",
+      { input, platform: options.platform },
+      options.signal,
+    );
+  }
+
+  /** POST /api/playlist/import-file — 导入本地歌单文件内容（exportPlaylist 的 content） */
+  async importPlaylistFile(content: string, signal?: AbortSignal): Promise<PlaylistImportResult> {
+    return this.post<PlaylistImportResult>("/api/playlist/import-file", { content }, signal);
+  }
+
+  /** POST /api/playlist/export — 导出本地歌单文件（往返一致） */
+  async exportPlaylist(playlist: Playlist, signal?: AbortSignal): Promise<PlaylistExportResult> {
+    return this.post<PlaylistExportResult>("/api/playlist/export", { playlist }, signal);
   }
 
   /** POST /api/plugins/check-updates — 检查已安装插件更新 */

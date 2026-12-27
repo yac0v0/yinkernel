@@ -16,3 +16,4 @@ reqwest = { workspace = true }
 rquickjs = "0.8"
 tokio = { workspace = true }
 urlencoding = { workspace = true }
+flate2 = "1"

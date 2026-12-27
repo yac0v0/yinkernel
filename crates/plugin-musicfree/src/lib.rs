@@ -12,6 +12,7 @@
 
 use async_trait::async_trait;
 
+pub mod contracts;
 pub mod manifest;
 pub mod subscription;
 use music_core::{Lyric, LyricLine, Playlist, Song, Source};
@@ -256,12 +257,81 @@ impl Source for MusicFreePlugin {
         let songs = result.get("musicList").and_then(|l| l.as_array())
             .map(|arr| arr.iter().filter_map(|i| item_to_song(i, &self.name)).collect())
             .unwrap_or_default();
+        let text = |k: &str| result.get(k).and_then(|t| t.as_str())
+            .filter(|t| !t.is_empty()).map(|t| t.to_string());
         Ok(Some(Playlist {
             id: id.to_string(),
             source: self.name.clone(),
-            title: result.get("title").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+            title: text("title").or_else(|| text("name")).unwrap_or_default(),
+            cover_url: text("artwork").or_else(|| text("cover")),
+            description: text("description"),
+            creator: text("creator").or_else(|| text("author")),
             songs,
         }))
+    }
+
+    /// 链接导入歌单：importPlaylist（新名）回退 importMusicSheet（旧名）。
+    /// 插件没实现导入返回 Ok(None)；实现了但导入失败返回 Err 明示原因。
+    async fn import_playlist(&self, input: &str) -> anyhow::Result<Option<Playlist>> {
+        let method = if self.meta.methods.iter().any(|m| m == "importPlaylist") {
+            "importPlaylist"
+        } else if self.meta.methods.iter().any(|m| m == "importMusicSheet") {
+            "importMusicSheet"
+        } else {
+            return Ok(None);
+        };
+        let result = self.call(method, json!([input])).await?;
+        if result.is_null() {
+            anyhow::bail!("插件 {} 的 {method} 返回空，未能导入该链接", self.name);
+        }
+        // 旧名 importMusicSheet 直接返回曲目数组
+        if let Some(arr) = result.as_array() {
+            let songs: Vec<Song> = arr.iter()
+                .filter_map(|i| item_to_song(i, &self.name)).collect();
+            if songs.is_empty() {
+                anyhow::bail!("插件 {} 的 {method} 返回空曲目列表", self.name);
+            }
+            return Ok(Some(Playlist {
+                id: input.to_string(), source: self.name.clone(),
+                title: format!("{} 导入歌单", self.name),
+                cover_url: None, description: None, creator: None, songs,
+            }));
+        }
+        let text = |k: &str| result.get(k).and_then(|t| t.as_str())
+            .filter(|t| !t.is_empty()).map(|t| t.to_string());
+        let id = match result.get("id") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => input.to_string(),
+        };
+        let songs: Vec<Song> = result.get("musicList").and_then(|l| l.as_array())
+            .map(|arr| arr.iter().filter_map(|i| item_to_song(i, &self.name)).collect())
+            .unwrap_or_default();
+        if !songs.is_empty() {
+            return Ok(Some(Playlist {
+                id, source: self.name.clone(),
+                title: text("title").or_else(|| text("name"))
+                    .unwrap_or_else(|| format!("{} 导入歌单", self.name)),
+                cover_url: text("artwork").or_else(|| text("cover")),
+                description: text("description"),
+                creator: text("creator").or_else(|| text("author")),
+                songs,
+            }));
+        }
+        // 只回了歌单项没带曲目：用 getPlaylistInfo 补曲目
+        match self.playlist(&id).await? {
+            Some(mut playlist) if !playlist.songs.is_empty() => {
+                if playlist.title.is_empty() {
+                    playlist.title = text("title").or_else(|| text("name")).unwrap_or_default();
+                }
+                if playlist.cover_url.is_none() {
+                    playlist.cover_url = text("artwork").or_else(|| text("cover"));
+                }
+                Ok(Some(playlist))
+            }
+            _ => anyhow::bail!(
+                "插件 {} 的 {method} 未返回曲目，getPlaylistInfo 也没补到", self.name),
+        }
     }
 }
 
@@ -344,13 +414,15 @@ fn host_http_net(client: &reqwest::blocking::Client, jar: &CookieJar, req_json: 
     let mut url = req["url"].as_str().unwrap_or("").to_string();
     let timeout_ms = req["timeoutMs"].as_u64().unwrap_or(2000);
     let mut body = req["body"].as_str().map(|s| s.to_string());
+    let mut body_bytes: Option<Vec<u8>> = req["bodyBase64"].as_str().map(|b| base64_decode(b));
+    let max_redirects = req["maxRedirects"].as_u64().unwrap_or(20).min(20) as usize;
     let headers: Vec<(String, String)> = req["headers"].as_object()
         .map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect())
         .unwrap_or_default();
 
     // 手动跟随重定向（最多 20 次），逐跳存 cookie、最终 responseURL 准确
     let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
-    for hop in 0..=20 {
+    for hop in 0..=max_redirects {
         let parsed = match reqwest::Url::parse(&url) {
             Ok(u) => u,
             Err(e) => return err(format!("invalid url: {e}"), "ERR_INVALID_URL"),
@@ -380,7 +452,9 @@ fn host_http_net(client: &reqwest::blocking::Client, jar: &CookieJar, req_json: 
         if !cookie_header.is_empty() {
             rb = rb.header("cookie", cookie_header.join("; "));
         }
-        if let Some(b) = &body {
+        if let Some(b) = &body_bytes {
+            rb = rb.body(b.clone());
+        } else if let Some(b) = &body {
             rb = rb.body(b.clone());
         }
         let resp = match rb.send() {
@@ -402,7 +476,22 @@ fn host_http_net(client: &reqwest::blocking::Client, jar: &CookieJar, req_json: 
         }
         let status = resp.status();
         if status.is_redirection() {
-            if hop == 20 {
+            if hop == max_redirects {
+                if max_redirects == 0 {
+                    // 调用方要求不跟随重定向：原样返回重定向响应
+                    let mut resp_headers = serde_json::Map::new();
+                    for (k, v) in resp.headers() {
+                        if let Ok(s) = v.to_str() {
+                            resp_headers.insert(k.as_str().to_lowercase(), json!(s));
+                        }
+                    }
+                    return json!({
+                        "status": status.as_u16(),
+                        "statusText": status.canonical_reason().unwrap_or(""),
+                        "headers": resp_headers, "body": "", "bodyBase64": "",
+                        "responseURL": url,
+                    }).to_string();
+                }
                 return err("max redirects exceeded".into(), "ERR_TOO_MANY_REDIRECTS");
             }
             if let Some(loc) = resp.headers().get(reqwest::header::LOCATION)
@@ -414,6 +503,7 @@ fn host_http_net(client: &reqwest::blocking::Client, jar: &CookieJar, req_json: 
                 {
                     method = "GET".into();
                     body = None;
+                    body_bytes = None;
                 }
                 continue;
             }
@@ -481,6 +571,65 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
+fn base64_decode(s: &str) -> Vec<u8> {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut vals = Vec::new();
+    for c in s.bytes() {
+        if c == b'=' { break; }
+        if let Some(v) = T.iter().position(|&t| t == c) {
+            vals.push(v as u8);
+        }
+    }
+    let mut out = Vec::new();
+    for chunk in vals.chunks(4) {
+        if chunk.len() >= 2 {
+            out.push((chunk[0] << 2) | (chunk[1] >> 4));
+        }
+        if chunk.len() >= 3 {
+            out.push(((chunk[1] & 15) << 4) | (chunk[2] >> 2));
+        }
+        if chunk.len() >= 4 {
+            out.push(((chunk[2] & 3) << 6) | chunk[3]);
+        }
+    }
+    out
+}
+
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 { return None; }
+    (0..s.len()).step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Baka sdk.bytes.compress/decompress、Ceru @ceru/compression 的宿主 zlib（hex 进出）。
+fn host_zlib(op: &str, data_hex: &str) -> String {
+    use std::io::{Read, Write};
+    let Some(bytes) = hex_decode(data_hex) else {
+        return json!({ "error": "invalid hex" }).to_string();
+    };
+    let result: std::io::Result<Vec<u8>> = match op {
+        "compress" => {
+            let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            enc.write_all(&bytes).and_then(|_| enc.finish())
+        }
+        "decompress" => {
+            let mut dec = flate2::read::ZlibDecoder::new(&bytes[..]);
+            let mut out = Vec::new();
+            dec.read_to_end(&mut out).map(|_| out)
+        }
+        _ => return json!({ "error": format!("unknown zlib op {op}") }).to_string(),
+    };
+    match result {
+        Ok(out) => json!({ "hex": hex_encode(&out) }).to_string(),
+        Err(e) => json!({ "error": e.to_string() }).to_string(),
+    }
+}
+
 fn run_instance(
     code: String,
     config: PluginConfig,
@@ -490,6 +639,24 @@ fn run_instance(
     if let Err(e) = run_instance_inner(&code, &config, &rx, &meta_tx) {
         let _ = meta_tx.send(Err(e));
     }
+}
+
+/// eval 并把 QuickJS 异常消息带出来（不只报 "Exception generated by QuickJS"）。
+fn eval_checked<T>(ctx: &rquickjs::Ctx, code: &str, what: &str) -> anyhow::Result<T>
+where
+    T: for<'js> rquickjs::FromJs<'js>,
+{
+    ctx.eval::<T, _>(code).map_err(|e| {
+        let exc = ctx.catch();
+        let msg = exc.as_exception()
+            .map(|ex| {
+                let message = ex.message().unwrap_or_default();
+                let stack = ex.stack().unwrap_or_default();
+                if stack.is_empty() { message } else { format!("{message}\n{stack}") }
+            })
+            .unwrap_or_else(|| format!("{e}"));
+        anyhow::anyhow!("{what}失败: {msg}")
+    })
 }
 
 fn run_instance_inner(
@@ -548,6 +715,13 @@ fn run_instance_inner(
             }
             base64_encode(&buf)
         })?)?;
+        globals.set("__host_zlib", rquickjs::Function::new(ctx.clone(), |op: String, hex: String| -> String {
+            let resp: Value = serde_json::from_str(&host_zlib(&op, &hex)).unwrap_or(Value::Null);
+            match resp["hex"].as_str() {
+                Some(h) => h.to_string(),
+                None => format!("!{}", resp["error"].as_str().unwrap_or("zlib failed")),
+            }
+        })?)?;
         globals.set("__host_log", rquickjs::Function::new(ctx.clone(), |level: String, msg: String| {
             eprintln!("[plugin:{level}] {msg}");
         })?)?;
@@ -562,14 +736,13 @@ fn run_instance_inner(
                 .unwrap_or(resp)
         })?)?;
 
-        ctx.eval::<(), _>(PRELUDE)?;
+        eval_checked::<()>(&ctx, PRELUDE, "垫片注入")?;
         for (name, bundle) in BUNDLES {
             let wrapped = format!("(function(){{ {bundle}\n; __mf_bundles[{name:?}] = __mf_bundle; }})();");
-            ctx.eval::<(), _>(wrapped.as_str())
-                .map_err(|e| anyhow::anyhow!("垫片 {name} 注入失败: {e}"))?;
+            eval_checked::<()>(&ctx, wrapped.as_str(), &format!("垫片 {name} 注入"))?;
         }
-        ctx.eval::<(), _>(code)?;
-        let meta_json: String = ctx.eval("__mf_meta()")?;
+        eval_checked::<()>(&ctx, code, "插件代码求值")?;
+        let meta_json: String = eval_checked(&ctx, "__mf_meta()", "插件元信息提取")?;
         let raw: Value = serde_json::from_str(&meta_json)?;
         let mut types: Vec<String> = raw["supportedSearchType"].as_array()
             .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| {
@@ -594,8 +767,9 @@ fn run_instance_inner(
     while let Ok(cmd) = rx.recv() {
         let result = ctx.with(|ctx| -> anyhow::Result<Value> {
             *deadline.lock().unwrap() = Some(Instant::now() + config.call_timeout);
-            ctx.eval::<(), _>(
-                format!("__mf_invoke({:?}, {:?})", cmd.method, cmd.args.to_string()).as_str())?;
+            eval_checked::<()>(&ctx,
+                &format!("__mf_invoke({:?}, {:?})", cmd.method, cmd.args.to_string()),
+                "插件方法调用")?;
             let call_deadline = Instant::now() + config.call_timeout;
             loop {
                 while ctx.execute_pending_job() {}
@@ -767,6 +941,67 @@ mod tests {
         let p = MusicFreePlugin::from_code("t".into(), code.to_string(), config).unwrap();
         let songs = p.search("x", 10).await.unwrap();
         assert_eq!(songs[0].title, "7/abc");
+    }
+
+    #[tokio::test]
+    async fn import_playlist_new_and_old_shapes() {
+        // 新名 importPlaylist：返回歌单项 + musicList
+        let code = r#"
+            module.exports = {
+              platform: "ImportNew",
+              async search() { return { isEnd: true, data: [] }; },
+              async importPlaylist(urlLike) {
+                if (!urlLike.includes("example.com")) throw new Error("只认 example.com 链接");
+                return { id: "sheet1", title: "导入的歌单", artwork: "https://x/c.jpg",
+                  musicList: [{ id: "s1", title: "Song One", artist: "Ann", duration: 61, myHash: "h1" }] };
+              }
+            };
+        "#;
+        let p = plugin(code);
+        let playlist = p.import_playlist("https://example.com/playlist/1").await.unwrap().unwrap();
+        assert_eq!(playlist.title, "导入的歌单");
+        assert_eq!(playlist.cover_url.as_deref(), Some("https://x/c.jpg"));
+        assert_eq!(playlist.songs.len(), 1);
+        assert_eq!(playlist.songs[0].extra["myHash"], "h1");
+        // 插件抛错明示，不吞
+        let err = p.import_playlist("https://other.com/x").await.unwrap_err().to_string();
+        assert!(err.contains("只认 example.com"), "{err}");
+
+        // 旧名 importMusicSheet：直接返回曲目数组
+        let code = r#"
+            module.exports = {
+              platform: "ImportOld",
+              async search() { return { isEnd: true, data: [] }; },
+              async importMusicSheet(urlLike) {
+                return [{ id: "a", title: "Old Song", artist: "Bob" }];
+              }
+            };
+        "#;
+        let p = plugin(code);
+        let playlist = p.import_playlist("https://whatever/1").await.unwrap().unwrap();
+        assert_eq!(playlist.songs[0].title, "Old Song");
+        assert_eq!(playlist.source, "ImportOld");
+
+        // 只回歌单项、曲目靠 getPlaylistInfo 补
+        let code = r#"
+            module.exports = {
+              platform: "ImportTwoStep",
+              async search() { return { isEnd: true, data: [] }; },
+              async importPlaylist(urlLike) { return { id: "sheet9", title: "两步歌单" }; },
+              async getPlaylistInfo(item, page) {
+                return { isEnd: true, musicList: [{ id: "s9", title: "Nine", artist: "Cat" }] };
+              }
+            };
+        "#;
+        let p = plugin(code);
+        let playlist = p.import_playlist("https://x/9").await.unwrap().unwrap();
+        assert_eq!(playlist.title, "两步歌单");
+        assert_eq!(playlist.songs[0].id, "s9");
+
+        // 没实现导入的插件返回 None，宿主可试下一个
+        let p = plugin(r#"module.exports = { platform: "NoImport",
+            async search() { return { isEnd: true, data: [] }; } };"#);
+        assert!(p.import_playlist("https://x/1").await.unwrap().is_none());
     }
 
     #[tokio::test]

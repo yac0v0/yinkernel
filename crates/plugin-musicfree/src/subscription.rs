@@ -6,10 +6,36 @@
 //!
 //! 支持 http(s):// 与 file:// / 本地路径（本地清单方便离线包与测试）。
 
+use crate::contracts::{wrap_baka_v2, wrap_ceru_v2plus, wrap_mygo};
 use crate::manifest::{
     detect_plugin_format, parse_manifest as parse_any_manifest, parse_mygo_install,
     parse_mygo_plugin_json, wrap_ceru_v1, ManifestFormat, PluginFormat,
 };
+
+/// 按识别出的生态把插件代码包装成 MusicFree 形态（运行契约适配）。
+/// MyGO 无 plugin.json 时 fetch 白名单为空（拒绝联网并明确报错）。
+pub fn prepare_code(code: &str) -> anyhow::Result<(PluginFormat, String)> {
+    prepare_code_with_manifest(code, None)
+}
+
+pub fn prepare_code_with_manifest(
+    code: &str,
+    mygo_manifest_json: Option<&str>,
+) -> anyhow::Result<(PluginFormat, String)> {
+    let format = detect_plugin_format(code);
+    let wrapped = match format {
+        PluginFormat::MusicFree | PluginFormat::Unknown => code.to_string(),
+        PluginFormat::CeruV1 => wrap_ceru_v1(code),
+        PluginFormat::CeruV2Plus => wrap_ceru_v2plus(code)?,
+        PluginFormat::BakaV2 => wrap_baka_v2(code)?,
+        PluginFormat::MyGo => wrap_mygo(code, mygo_manifest_json)?,
+        PluginFormat::Lx => anyhow::bail!(
+            "识别为{}：请用洛雪取链加载器（plugin-lx）导入，不走 MusicFree 通道",
+            format.label()
+        ),
+    };
+    Ok((format, wrapped))
+}
 pub use crate::manifest::{ManifestItem, ParsedManifest};
 use crate::{MusicFreePlugin, PluginConfig, PluginMeta};
 use serde::{Deserialize, Serialize};
@@ -150,22 +176,32 @@ impl SubscriptionManager {
     }
 
     /// 预检 + 安装单个插件代码。同 platform 已装则替换（更新语义）。
-    /// 先识别生态格式：MusicFree 直接装；Ceru v1 自动包装为仅取链源；
-    /// 洛雪脚本应走 plugin-lx 加载器；其余格式明确报不支持，不硬跑。
+    /// 先识别生态格式并按运行契约包装：MusicFree 直接装；Ceru v1 包装为仅取链源；
+    /// Baka V2 / Ceru v2·v3 / MyGO 走 contracts 包装层；
+    /// 洛雪脚本应走 plugin-lx 加载器；不支持的明确报错，不硬跑。
     pub fn install_code(&mut self, code: String, subscription_url: Option<String>)
         -> anyhow::Result<PluginMeta>
     {
-        let format = detect_plugin_format(&code);
-        let code = match format {
-            PluginFormat::MusicFree | PluginFormat::Unknown => code,
-            PluginFormat::CeruV1 => wrap_ceru_v1(&code),
-            PluginFormat::Lx => anyhow::bail!(
-                "识别为{}：请用洛雪取链加载器（plugin-lx）导入，不走 MusicFree 通道",
-                format.label()),
-            other => anyhow::bail!(
-                "识别为{}：内核暂未支持该插件契约（清单可解析，运行待适配）",
-                other.label()),
-        };
+        self.install_code_with_manifest(code, None, subscription_url)
+    }
+
+    /// 带 MyGO plugin.json 清单安装（fetch 白名单/名称/版本来自清单）。
+    pub fn install_mygo_code(
+        &mut self,
+        code: String,
+        plugin_json: &str,
+        subscription_url: Option<String>,
+    ) -> anyhow::Result<PluginMeta> {
+        self.install_code_with_manifest(code, Some(plugin_json), subscription_url)
+    }
+
+    fn install_code_with_manifest(
+        &mut self,
+        code: String,
+        mygo_manifest_json: Option<&str>,
+        subscription_url: Option<String>,
+    ) -> anyhow::Result<PluginMeta> {
+        let (format, code) = prepare_code_with_manifest(&code, mygo_manifest_json)?;
         let meta = MusicFreePlugin::precheck(&code)?;
         let platform = meta.platform.clone().unwrap_or_default();
         self.installed.retain(|p| p.platform != platform);
@@ -199,16 +235,30 @@ impl SubscriptionManager {
             self.add_source(name.to_string(), url.to_string());
             let mut last_err = String::new();
             for json_url in &mygo.plugin_json_urls {
-                match self.fetch_text(json_url).await
-                    .and_then(|t| parse_mygo_plugin_json(&t))
-                {
-                    Ok(meta) => {
+                match self.fetch_text(json_url).await {
+                    Ok(json_text) => {
+                        let meta = match parse_mygo_plugin_json(&json_text) {
+                            Ok(m) => m,
+                            Err(e) => {
+                                last_err = format!("plugin.json 解析失败: {e:#}");
+                                continue;
+                            }
+                        };
                         let entry = meta.entry.as_deref().unwrap_or("index.js");
                         let entry_url = resolve_relative(json_url, entry);
+                        if entry.ends_with(".ts") {
+                            return Ok(vec![ImportOutcome {
+                                url: entry_url, ok: false,
+                                format: Some(PluginFormat::MyGo),
+                                platform: meta.name.clone(),
+                                version: meta.version.clone(),
+                                error: Some("MyGO 入口为 TypeScript，音核未内置 TS 转译，请发布 JS 入口".into()),
+                            }]);
+                        }
                         let outcome = match self.fetch_text(&entry_url).await {
                             Ok(code) => {
                                 let format = detect_plugin_format(&code);
-                                match self.install_code(code, Some(url.to_string())) {
+                                match self.install_mygo_code(code, &json_text, Some(url.to_string())) {
                                     Ok(m) => ImportOutcome {
                                         url: entry_url, ok: true, format: Some(format),
                                         platform: m.platform,
@@ -309,7 +359,8 @@ impl SubscriptionManager {
         for plugin in &self.installed {
             let Some(src_url) = &plugin.src_url else { continue };
             let info = match self.fetch_text(src_url).await {
-                Ok(code) => match MusicFreePlugin::precheck(&code) {
+                Ok(code) => match prepare_code(&code)
+                    .and_then(|(_, wrapped)| MusicFreePlugin::precheck(&wrapped)) {
                     Ok(meta) => UpdateInfo {
                         platform: plugin.platform.clone(),
                         current_version: plugin.version.clone(),
@@ -348,7 +399,8 @@ impl SubscriptionManager {
             anyhow::bail!("插件 {platform} 没有 srcUrl，无法自动更新");
         };
         let code = self.fetch_text(&src_url).await?;
-        let meta = MusicFreePlugin::precheck(&code)?;
+        let (_, wrapped) = prepare_code(&code)?;
+        let meta = MusicFreePlugin::precheck(&wrapped)?;
         if !version_gt(&meta.version, &plugin.version) {
             return Ok(false);
         }
@@ -528,10 +580,11 @@ mod tests {
     #[test]
     fn unsupported_formats_rejected_with_label() {
         let mut mgr = SubscriptionManager::new(None).unwrap();
+        // Ceru definePlugin 但无静态 manifest：明确报缺 manifest，不硬跑
         let err = mgr.install_code(
-            "export default definePlugin({ manifest: { manifestVersion: 2, provides: {} } });".into(),
+            "export default definePlugin((ctx) => { ctx.providers.register('x', {}); });".into(),
             None).unwrap_err();
-        assert!(format!("{err:#}").contains("Ceru v2/v3"), "{err:#}");
+        assert!(format!("{err:#}").contains("manifest"), "{err:#}");
         let err = mgr.install_code(
             "const { EVENT_NAMES, on, send } = globalThis.lx; on(EVENT_NAMES.request, () => {}); send(EVENT_NAMES.inited, {});".into(),
             None).unwrap_err();

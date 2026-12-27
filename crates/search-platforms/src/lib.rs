@@ -14,8 +14,10 @@
 //! （search_all.do 现返回空 success，jadeite searchAll 需签名 403/411）；
 //! kw 原接口真实可用不变。旧路径保留为备选（主路径空/失败时才走）。
 
+pub mod playlist;
+
 use async_trait::async_trait;
-use music_core::{Lyric, LyricLine, Song, Source, SourceCapabilities};
+use music_core::{Lyric, LyricLine, Playlist, Song, Source, SourceCapabilities};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -317,8 +319,8 @@ impl Source for PlatformSearchSource {
     fn name(&self) -> &str { self.platform }
 
     fn capabilities(&self) -> SourceCapabilities {
-        // 只搜 + 歌词；取链交给用户导入的插件/脚本
-        SourceCapabilities { search: true, play_url: false, lyric: true, playlist: false }
+        // 搜索 + 歌词 + 公开歌单导入（只查元数据）；取链交给用户导入的插件/脚本
+        SourceCapabilities { search: true, play_url: false, lyric: true, playlist: true }
     }
 
     async fn search(&self, query: &str, limit: usize) -> anyhow::Result<Vec<Song>> {
@@ -333,6 +335,38 @@ impl Source for PlatformSearchSource {
 
     async fn lyric(&self, song: &Song) -> anyhow::Result<Option<Lyric>> {
         self.lyric_platform(song).await
+    }
+
+    async fn playlist(&self, id: &str) -> anyhow::Result<Option<Playlist>> {
+        Ok(Some(self.fetch_playlist(id).await?))
+    }
+
+    async fn import_playlist(&self, input: &str) -> anyhow::Result<Option<Playlist>> {
+        // 只认本平台链接；纯 ID 不在这里认领（宿主带平台提示走 parse_playlist_link）
+        let link = match playlist::parse_playlist_link(input, None) {
+            Ok(link) => link,
+            Err(_) => return Ok(None),
+        };
+        let link = match link {
+            playlist::PlaylistLink::Ref { platform, id } => {
+                if platform != self.platform {
+                    return Ok(None);
+                }
+                playlist::PlaylistLink::Ref { platform, id }
+            }
+            playlist::PlaylistLink::Resolve { platform, url } => {
+                if platform != Some(self.platform) {
+                    return Ok(None);
+                }
+                playlist::resolve_playlist_link(&url).await?
+            }
+        };
+        match link {
+            playlist::PlaylistLink::Ref { platform, id } if platform == self.platform => {
+                Ok(Some(self.fetch_playlist(&id).await?))
+            }
+            _ => Ok(None),
+        }
     }
 }
 
@@ -1003,7 +1037,7 @@ mod tests {
     async fn capabilities_search_and_lyric_only() {
         let src = PlatformSearchSource::new("wy").unwrap();
         let caps = src.capabilities();
-        assert!(caps.search && caps.lyric && !caps.play_url);
+        assert!(caps.search && caps.lyric && caps.playlist && !caps.play_url);
         let song = make_song("wy", "1".into(), "t".into(), "a".into(),
             None, None, None, json!({}));
         assert!(src.play_url(&song).await.is_err());

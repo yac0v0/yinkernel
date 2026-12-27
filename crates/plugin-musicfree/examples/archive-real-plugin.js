@@ -52,6 +52,14 @@ module.exports = {
 
   async getMediaSource(musicItem, quality) {
     if (!musicItem.mfHash) throw new Error("extra 字段未透传");
+    // 歌单导入的曲目带 fileName，直接取该文件
+    if (musicItem.fileName) {
+      return {
+        url: `https://archive.org/download/${musicItem.id}/${encodeURIComponent(musicItem.fileName)}`,
+        quality,
+        maxAge: 3600,
+      };
+    }
     const resp = await http.get(`https://archive.org/metadata/${musicItem.id}`);
     const files = resp.data.files || [];
     const audio = files
@@ -62,6 +70,34 @@ module.exports = {
       url: `https://archive.org/download/${musicItem.id}/${encodeURIComponent(audio[0].name)}`,
       quality,
       maxAge: 3600,
+    };
+  },
+
+  // 链接导入歌单：archive.org/details/<identifier> 的音频文件列表即曲目
+  async importPlaylist(urlLike) {
+    const m = String(urlLike).match(/archive\.org\/(?:details|download)\/([^/?#]+)/);
+    const identifier = m ? decodeURIComponent(m[1]) : String(urlLike).trim();
+    if (!identifier || /[\s/]/.test(identifier)) {
+      throw new Error("只认 archive.org/details/<identifier> 链接或 identifier");
+    }
+    const resp = await http.get(`https://archive.org/metadata/${identifier}`);
+    const meta = resp.data.metadata || {};
+    const files = (resp.data.files || [])
+      .filter((f) => /\.(mp3|ogg|flac|m4a|wav|opus)$/i.test(f.name));
+    if (!files.length) throw new Error(`Archive.org 条目 ${identifier} 没有音频文件`);
+    const creator = Array.isArray(meta.creator) ? meta.creator.join("、") : (meta.creator || "Unknown");
+    return {
+      id: identifier,
+      title: meta.title || identifier,
+      artwork: `https://archive.org/services/img/${identifier}`,
+      musicList: files.map((f) => ({
+        id: identifier,
+        title: (f.title || f.name.replace(/\.[^.]+$/, "")).trim(),
+        artist: creator,
+        duration: f.length ? Math.round(parseFloat(f.length)) : undefined,
+        fileName: f.name,
+        mfHash: CryptoJS.MD5(identifier + "/" + f.name).toString(),
+      })),
     };
   },
 

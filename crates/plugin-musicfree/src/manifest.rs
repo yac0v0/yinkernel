@@ -62,7 +62,8 @@ impl PluginFormat {
     }
     /// 内核当前能否直接加载运行
     pub fn loadable(&self) -> bool {
-        matches!(self, Self::MusicFree | Self::Lx | Self::CeruV1)
+        matches!(self, Self::MusicFree | Self::Lx | Self::CeruV1
+            | Self::CeruV2Plus | Self::BakaV2 | Self::MyGo)
     }
 }
 
@@ -266,22 +267,29 @@ pub fn detect_plugin_format(code: &str) -> PluginFormat {
     }
     // Ceru v2/v3：definePlugin / exports.manifest / ctx.providers
     if has("definePlugin") || has("ctx.providers.register")
-        || (has("manifestVersion") && has("provides")) {
+        || has("exports.manifest") || has("exports.activate")
+        || (has("manifestVersion") && (has("provides") || has("contributes"))) {
         return PluginFormat::CeruV2Plus;
     }
     // Ceru v1：pluginInfo + sources + musicUrl 导出，宿主全局 cerumusic
     if has("musicUrl") && (has("pluginInfo") || has("cerumusic")) {
         return PluginFormat::CeruV1;
     }
-    // Baka V2：capabilities 声明 + provider 注册（契约细节未公开全，保守识别）
-    if has("bakamusic") || has("BakaMusic")
-        || (has("capabilities") && has("provider") && has("register")) {
+    // Baka V2：首行标记，或 manifest{apiVersion:2,kind,capabilities}+handlers
+    if head.starts_with("// @baka-provider")
+        || (has("apiVersion") && has("capabilities") && has("handlers"))
+        || has("bakamusic") || has("BakaMusic") {
         return PluginFormat::BakaV2;
     }
-    // MyGO：ESM 导出函数 + host 全局
-    if (has("export function search") || has("export async function search")
-        || has("export function stream"))
-        && has("host.") {
+    // MyGO：ESM 导出函数（MusicFree/Ceru/Baka 交付形态都不用 ESM export；
+    // host. 引用不是必需，纯本地插件可以不碰 host）
+    if ["search", "stream", "lyrics", "home", "browse", "playlist", "suggest"]
+        .iter().any(|name| {
+            has(&format!("export function {name}"))
+                || has(&format!("export async function {name}"))
+                || has(&format!("export const {name}"))
+        })
+    {
         return PluginFormat::MyGo;
     }
     // MusicFree：CommonJS 导出 + platform/search/getMediaSource

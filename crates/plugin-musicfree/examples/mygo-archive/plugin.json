@@ -1,0 +1,1 @@
+{"id":"archive","main":"index.js","minAppVersion":"0.1.8","name":"Archive.org (MyGO)","navigation":[{"builtin":"home"}],"permissions":{"network":["archive.org","lrclib.net"]},"playback":"stream","settings":[{"help":"How many results search returns","key":"rows","label":"Search rows"}],"version":"1.0.0"}

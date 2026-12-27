@@ -8,10 +8,12 @@
 //! 用法: cargo run -p music-host-web -- [端口，默认 8765]
 //! 打开 http://127.0.0.1:8765
 
-use music_core::{aggregate_search, resolve_with_fallback, Song, Source};
+use music_core::{aggregate_search, playlist_from_json, playlist_to_json,
+                 resolve_with_fallback, Playlist, Song, Source};
 use plugin_lx::{LxScript, LxSource};
 use plugin_musicfree::subscription::SubscriptionManager;
 use plugin_musicfree::{MusicFreePlugin, PluginConfig};
+use search_platforms::playlist::{parse_playlist_link, resolve_playlist_link, PlaylistLink};
 use search_platforms::PlatformSearchSource;
 use source_archive::ArchiveSource;
 use std::collections::HashMap;
@@ -201,7 +203,9 @@ fn handle(host: &Arc<Host>, mut req: tiny_http::Request) -> anyhow::Result<()> {
                         let playable = sources.iter()
                             .find(|s| s.name() == cand.source)
                             .map(|s| s.capabilities().play_url).unwrap_or(false);
-                        if playable
+                        // 标题必须对得上才算换源候选，宁可明示失败不播错歌
+                        // （2026-12-27 实测：无门槛时 QQ 歌单曲目换到了无关的翻唱条目）
+                        if playable && title_matches(&song.title, &cand.title)
                             && !candidates.iter().any(|c| c.source == cand.source && c.id == cand.id) {
                             candidates.push(cand);
                         }
@@ -322,8 +326,149 @@ fn handle(host: &Arc<Host>, mut req: tiny_http::Request) -> anyhow::Result<()> {
             };
             json_response(req, 200, &serde_json::json!({ "updates": updates }))
         }
+        (Method::Get, "/api/playlist/formats") => {
+            json_response(req, 200, &serde_json::json!({
+                "platforms": search_platforms::PLATFORMS.iter()
+                    .map(|(code, label)| serde_json::json!({"code": code, "label": label}))
+                    .collect::<Vec<_>>(),
+                "hint": "粘贴网易云/QQ音乐/酷狗/酷我/咪咕歌单分享链接（含分享文案、短链），或纯 ID 并指定平台；识别不了的链接会交给已装 MusicFree 插件的 importPlaylist/importMusicSheet",
+            }))
+        }
+        (Method::Post, "/api/playlist/import") => {
+            let parsed = read_json_body(&mut req);
+            let input = parsed["input"].as_str().unwrap_or("").trim().to_string();
+            let hint = parsed["platform"].as_str()
+                .filter(|p| !p.is_empty()).map(|p| p.to_string());
+            if input.is_empty() {
+                return json_response(req, 400, &serde_json::json!({ "error": "缺少 input（歌单链接/ID）" }));
+            }
+            let host2 = host.clone();
+            let result = host.runtime.block_on(async move {
+                import_playlist(&host2, &input, hint.as_deref()).await
+            });
+            match result {
+                Ok((playlist, via)) => json_response(req, 200, &serde_json::json!({
+                    "playlist": playlist, "via": via,
+                })),
+                Err((status, error)) => json_response(req, status,
+                    &serde_json::json!({ "error": error })),
+            }
+        }
+        (Method::Post, "/api/playlist/import-file") => {
+            let parsed = read_json_body(&mut req);
+            let content = parsed["content"].as_str().unwrap_or("");
+            match playlist_from_json(content) {
+                Ok(playlist) => json_response(req, 200, &serde_json::json!({
+                    "playlist": playlist, "via": "本地歌单文件",
+                })),
+                Err(e) => json_response(req, 400,
+                    &serde_json::json!({ "error": format!("{e:#}") })),
+            }
+        }
+        (Method::Post, "/api/playlist/export") => {
+            let parsed = read_json_body(&mut req);
+            let playlist: Result<Playlist, _> =
+                serde_json::from_value(parsed["playlist"].clone());
+            match playlist {
+                Ok(playlist) => match playlist_to_json(&playlist) {
+                    Ok(content) => {
+                        let safe: String = playlist.title.chars()
+                            .map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
+                            .take(60).collect();
+                        let filename = if safe.trim_matches('_').is_empty() {
+                            "playlist.yinkernel.json".to_string()
+                        } else {
+                            format!("{safe}.yinkernel.json")
+                        };
+                        json_response(req, 200, &serde_json::json!({
+                            "filename": filename, "content": content,
+                        }))
+                    }
+                    Err(e) => json_response(req, 500,
+                        &serde_json::json!({ "error": format!("{e:#}") })),
+                },
+                Err(e) => json_response(req, 400,
+                    &serde_json::json!({ "error": format!("playlist 不是合法 Playlist JSON: {e}") })),
+            }
+        }
         (Method::Get, _) => serve_static(host, req, &path),
         _ => json_response(req, 405, &serde_json::json!({ "error": "method not allowed" })),
+    }
+}
+
+/// 换源候选标题匹配：归一化（小写、去标点空格）后相等或互为包含
+/// （「晴天」与「晴天 (女声版)」算同一首，「我们没有在一起」与「卜卦」不算）。
+fn title_matches(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.to_lowercase().chars()
+        .filter(|c| c.is_alphanumeric()).collect::<String>();
+    let (a, b) = (norm(a), norm(b));
+    !a.is_empty() && !b.is_empty() && (a == b || a.contains(&b) || b.contains(&a))
+}
+
+fn read_json_body(req: &mut tiny_http::Request) -> serde_json::Value {
+    let mut body = String::new();
+    let _ = req.as_reader().read_to_string(&mut body);
+    serde_json::from_str(&body).unwrap_or_default()
+}
+
+/// 歌单导入分发：平台链接/ID 走内核搜索层（只查公开元数据），
+/// 识别不了的链接交给已装 MusicFree 插件 importPlaylist/importMusicSheet。
+/// 返回 (歌单, 导入通道说明)；失败带 HTTP 状态与明示原因。
+async fn import_playlist(
+    host: &Arc<Host>,
+    input: &str,
+    platform_hint: Option<&str>,
+) -> Result<(Playlist, String), (u16, String)> {
+    match parse_playlist_link(input, platform_hint) {
+        Ok(link) => {
+            let link = match link {
+                PlaylistLink::Ref { .. } => link,
+                PlaylistLink::Resolve { url, .. } => {
+                    resolve_playlist_link(&url).await
+                        .map_err(|e| (502, format!("{e:#}")))?
+                }
+            };
+            let PlaylistLink::Ref { platform, id } = link else {
+                return Err((502, "短链落地后仍未解析出歌单 ID".into()));
+            };
+            let label = search_platforms::platform_label(platform).unwrap_or(platform);
+            let Some(src) = host.find_source(platform) else {
+                return Err((502, format!(
+                    "平台搜索层未启用（{label}），无法导入该歌单；去掉 MUSIC_PLATFORM_SEARCH=0 后重试")));
+            };
+            match src.playlist(&id).await {
+                Ok(Some(playlist)) => Ok((playlist, format!("{label}公开歌单"))),
+                Ok(None) => Err((502, format!("{label}歌单 {id} 导入无结果"))),
+                Err(e) => Err((502, format!("{e:#}"))),
+            }
+        }
+        Err(parse_err) => {
+            // 交给插件：平台搜索层与仅取链源不参与（它们已在上面判定过）
+            let mut notes = Vec::new();
+            for src in host.sources_snapshot() {
+                if search_platforms::platform_label(src.name()).is_some()
+                    || src.name().starts_with("lx:") {
+                    continue;
+                }
+                match src.import_playlist(input).await {
+                    Ok(Some(playlist)) => {
+                        return Ok((playlist, format!("插件 {}", src.name())));
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        // 插件错误常带 JS 堆栈，只留第一行给用户看
+                        let msg = format!("{e:#}");
+                        let first = msg.lines().next().unwrap_or("").trim();
+                        notes.push(format!("{}: {first}", src.name()));
+                    }
+                }
+            }
+            let mut error = format!("{parse_err:#}");
+            if !notes.is_empty() {
+                error.push_str(&format!("；插件导入也未成功（{}）", notes.join("；")));
+            }
+            Err((400, error))
+        }
     }
 }
 

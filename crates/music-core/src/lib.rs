@@ -27,6 +27,12 @@ pub struct Playlist {
     pub id: String,
     pub source: String,
     pub title: String,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub creator: Option<String>,
     pub songs: Vec<Song>,
 }
 
@@ -77,6 +83,49 @@ pub trait Source: Send + Sync {
         let _ = id;
         Ok(None)
     }
+    /// 按分享链接/ID 导入歌单（MusicFree importPlaylist/importMusicSheet、
+    /// 平台搜索层的链接解析都走这里）。不支持导入的音源返回 Ok(None)，
+    /// 宿主据此试下一个音源；支持但导入失败返回 Err 并明示原因。
+    async fn import_playlist(&self, _input: &str) -> anyhow::Result<Option<Playlist>> {
+        Ok(None)
+    }
+}
+
+// ---------- 本地歌单文件（自有 JSON 格式，往返一致） ----------
+
+pub const PLAYLIST_FILE_FORMAT: &str = "yinkernel-playlist";
+pub const PLAYLIST_FILE_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct PlaylistFile {
+    format: String,
+    version: u32,
+    playlist: Playlist,
+}
+
+/// 导出为本地歌单文件内容（JSON）。曲目的 extra 扩展袋原样保留，
+/// 导入回来仍可按原音源取链/换源。
+pub fn playlist_to_json(playlist: &Playlist) -> anyhow::Result<String> {
+    let file = PlaylistFile {
+        format: PLAYLIST_FILE_FORMAT.to_string(),
+        version: PLAYLIST_FILE_VERSION,
+        playlist: playlist.clone(),
+    };
+    Ok(serde_json::to_string_pretty(&file)?)
+}
+
+/// 导入本地歌单文件内容。格式标记/版本不对、曲目缺字段都明确报错，
+/// 不静默吞掉。export -> import -> export 往返一致。
+pub fn playlist_from_json(text: &str) -> anyhow::Result<Playlist> {
+    let file: PlaylistFile = serde_json::from_str(text)
+        .map_err(|e| anyhow::anyhow!("歌单文件不是合法的音核歌单 JSON: {e}"))?;
+    if file.format != PLAYLIST_FILE_FORMAT {
+        anyhow::bail!("歌单文件格式标记为 {:?}，不是 {PLAYLIST_FILE_FORMAT:?}", file.format);
+    }
+    if file.version != PLAYLIST_FILE_VERSION {
+        anyhow::bail!("歌单文件版本 {} 不支持（当前支持 {PLAYLIST_FILE_VERSION}）", file.version);
+    }
+    Ok(file.playlist)
 }
 
 fn normalize(s: &str) -> String {
@@ -443,6 +492,45 @@ mod tests {
         q.remove_at(0);
         assert_eq!(q.current().unwrap().id, "2");
         assert_eq!(q.len(), 2);
+    }
+
+    #[test]
+    fn playlist_file_roundtrip_identical() {
+        let mut s1 = song("186016", "晴天", "周杰伦");
+        s1.source = "wy".into();
+        s1.album = Some("叶惠美".into());
+        s1.duration_secs = Some(269);
+        s1.cover_url = Some("https://p1.music.126.net/x.jpg".into());
+        s1.extra = serde_json::json!({"lxPlatform": "wy",
+            "lxMusicInfo": {"songmid": 186016, "types": [{"type": "128k", "size": "4.10 MB"}]}});
+        let playlist = Playlist {
+            id: "6792103822".into(), source: "wy".into(),
+            title: "测试歌单".into(),
+            cover_url: Some("https://p1.music.126.net/cover.jpg".into()),
+            description: Some("简介".into()), creator: Some("某人".into()),
+            songs: vec![s1, song("2", "Rain", "Bob")],
+        };
+        let text = playlist_to_json(&playlist).unwrap();
+        let back = playlist_from_json(&text).unwrap();
+        assert_eq!(back, playlist);
+        // 再导出逐字一致（往返稳定）
+        assert_eq!(playlist_to_json(&back).unwrap(), text);
+    }
+
+    #[test]
+    fn playlist_file_rejects_wrong_format_and_version() {
+        assert!(playlist_from_json("{}").is_err());
+        assert!(playlist_from_json("not json").is_err());
+        let bad_format = r#"{"format":"other","version":1,"playlist":
+            {"id":"1","source":"wy","title":"t","songs":[]}}"#;
+        assert!(playlist_from_json(bad_format).unwrap_err().to_string().contains("格式标记"));
+        let bad_version = r#"{"format":"yinkernel-playlist","version":99,"playlist":
+            {"id":"1","source":"wy","title":"t","songs":[]}}"#;
+        assert!(playlist_from_json(bad_version).unwrap_err().to_string().contains("版本"));
+        // 旧形态（无 cover_url 等新字段）仍可导入
+        let old = r#"{"format":"yinkernel-playlist","version":1,"playlist":
+            {"id":"1","source":"wy","title":"t","songs":[]}}"#;
+        assert_eq!(playlist_from_json(old).unwrap().cover_url, None);
     }
 
     #[test]
