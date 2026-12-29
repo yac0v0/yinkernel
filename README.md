@@ -32,6 +32,7 @@
 | 📋 歌单导入 | 网易云/QQ/酷狗/酷我公开歌单链接导入、本地文件往返 |
 | 🎤 同步歌词 | 多时间戳、翻译对齐、滚动高亮 |
 | 🧩 多语言绑定 | Rust / JS-TS / C ABI / Python |
+| 🤖 统一音乐 MCP | 一个 MCP 入口聚合五平台搜索/歌词/歌单导入，AI 与开发者只接一个（见 docs/MCP-INTEGRATION.md） |
 | 🎨 前端包 | 千千静听布局 Win7 Aero 风格，桌面/移动双版，换包换样子 |
 | 🔒 合规边界 | 不内置、不分发第三方音源，插件由用户导入、沙箱运行 |
 
@@ -41,7 +42,7 @@
 - **洛雪取链兼容**：加载洛雪音源脚本取播放地址（事件总线、lx.request、crypto/buffer/zlib 宿主 API）
 - **多格式清单识别**：MusicFree / 洛雪 / Baka / Ceru / MyGO 等生态的订阅清单与插件代码自动识别格式，支持的直接装、不支持的明确报生态名，不静默失败（见兼容矩阵）
 - **五平台元数据搜索**：酷我/酷狗/QQ/网易/咪咕只查元数据与歌词，产出洛雪 musicInfo 字段，播放走用户导入的插件
-- **歌单导入**：网易云/QQ音乐/酷狗/酷我公开歌单分享链接（含分享文案、短链）/纯 ID 导入，只查公开元数据，曲目带 musicInfo 供插件取链；MusicFree 插件 `importPlaylist`/`importMusicSheet` 接入；本地歌单文件 JSON 导入导出往返一致（咪咕公开接口当前不可用，导入明确报错，见报告）
+- **歌单导入**：网易云/QQ音乐/酷狗/酷我/咪咕公开歌单分享链接（含分享文案、短链）/纯 ID 导入，只查公开元数据，曲目带 musicInfo 供插件取链；MusicFree 插件 `importPlaylist`/`importMusicSheet` 接入；本地歌单文件 JSON 导入导出往返一致
 - **聚合搜索与自动换源**：多源并发、去重、单源失败隔离；取链失败自动试下一候选并探测音频流
 - **播放队列**：顺序/循环/单曲/随机/插播，歌词同步解析（多时间戳、翻译对齐）
 - **多语言绑定**：Rust crate、JS/TS 包（零运行时依赖）、C ABI（cdylib + 头文件）、Python ctypes 封装
@@ -160,6 +161,7 @@ curl -X POST http://127.0.0.1:8765/api/plugins/check-updates
 | `crates/plugin-musicfree` | MusicFree 插件加载器（沙箱）+ 多格式清单识别/订阅导入 |
 | `crates/plugin-lx` | 洛雪取链加载器 |
 | `crates/search-platforms` | 五平台元数据搜索层 |
+| `crates/mcp-server` | 统一音乐 MCP 接入层（yinkernel-mcp，stdio） |
 | `crates/source-archive` / `source-local` | 合法源原生适配器 |
 | `crates/music-core-ffi` | C ABI 绑定 |
 | `packages/music-core-js` / `music-core-py` | JS/TS、Python 绑定 |
@@ -176,7 +178,7 @@ curl -X POST http://127.0.0.1:8765/api/plugins/check-updates
 
 ## 状态
 
-已真实验证：宿主真搜真播、MusicFree 真实格式插件兼容、洛雪取链、自动换源、订阅导入、多格式清单解析（MusicFree/Baka/Ceru/MyGO）、Ceru v1 包装运行、Baka V2 / Ceru v2/v3 / MyGO 运行契约（自写插件真搜真取链）、五平台搜索、歌单导入（网易/QQ/酷狗/酷我真实公开歌单导入+本地文件往返+插件 importPlaylist，咪咕接口实测不通已明示）、JS/C/Python 三套绑定。未做：YesPlayMusic 运行契约、Subsonic/Jellyfin/WebDAV 原生适配器（见兼容矩阵）；一起听同步为第二版。实测记录见 `docs/reports/`。
+已真实验证：宿主真搜真播、MusicFree 真实格式插件兼容、洛雪取链、自动换源、订阅导入、多格式清单解析（MusicFree/Baka/Ceru/MyGO）、Ceru v1 包装运行、Baka V2 / Ceru v2/v3 / MyGO 运行契约（自写插件真搜真取链）、五平台搜索、歌单导入（网易/QQ/酷狗/酷我/咪咕真实公开歌单导入+本地文件往返+插件 importPlaylist）、JS/C/Python 三套绑定。未做：YesPlayMusic 运行契约、Subsonic/Jellyfin/WebDAV 原生适配器（见兼容矩阵）；一起听同步为第二版。实测记录见 `docs/reports/`。
 
 ## 许可证与赞助
 

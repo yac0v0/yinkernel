@@ -8,6 +8,7 @@ members = [
     "crates/plugin-lx",
     "crates/search-platforms",
     "crates/music-core-ffi",
+    "crates/mcp-server",
     "examples/cli",
     "examples/host-web",
 ]

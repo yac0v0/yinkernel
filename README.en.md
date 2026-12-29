@@ -41,7 +41,7 @@ The platform row in the screenshots is the kernel's own search layer (NetEase Cl
 - **LX Music resolution compatibility**: loads LX Music source scripts to resolve play URLs (event bus, `lx.request`, crypto/buffer/zlib host APIs)
 - **Multi-format manifest detection**: subscription manifests and plugin code from MusicFree / LX Music / Baka / Ceru / MyGO are auto-detected; supported formats install directly, unsupported ones report the ecosystem name explicitly — no silent failures (see the compatibility matrix)
 - **Five-platform metadata search**: Kuwo / Kugou / QQ / NetEase / Migu metadata and lyrics only, producing LX `musicInfo` fields; playback goes through user-imported plugins
-- **Playlist import**: public playlist share links (including share text and short links) / raw IDs from NetEase Cloud Music / QQ Music / Kugou / Kuwo, public metadata only, tracks carry `musicInfo` for plugin resolution; MusicFree plugin `importPlaylist`/`importMusicSheet` supported; local playlist JSON import/export round-trips losslessly (Migu's public API is currently unavailable — import fails with an explicit error, see reports)
+- **Playlist import**: public playlist share links (including share text and short links) / raw IDs from NetEase Cloud Music / QQ Music / Kugou / Kuwo / Migu, public metadata only, tracks carry `musicInfo` for plugin resolution; MusicFree plugin `importPlaylist`/`importMusicSheet` supported; local playlist JSON import/export round-trips losslessly
 - **Aggregate search and automatic failover**: multi-source concurrency, deduplication, single-source failure isolation; failed resolution automatically tries the next candidate and probes the audio stream
 - **Playback queue**: sequential / repeat-all / repeat-one / shuffle / play-next; synced lyric parsing (multi-timestamp, translation alignment)
 - **Multi-language bindings**: Rust crate, JS/TS package (zero runtime dependencies), C ABI (cdylib + header), Python ctypes wrapper
@@ -178,7 +178,7 @@ This project **does not bundle, distribute, or recommend** any commercial music 
 
 ## Status
 
-Verified for real: host search + playback, real-format MusicFree plugin compatibility, LX resolution, automatic failover, subscription import, multi-format manifest parsing (MusicFree/Baka/Ceru/MyGO), Ceru v1 wrapped runtime, Baka V2 / Ceru v2/v3 / MyGO runtime contracts (self-written plugins, real search + resolution), five-platform search, playlist import (real public playlists from NetEase/QQ/Kugou/Kuwo + local file round-trip + plugin importPlaylist; Migu's API tested unavailable and reported as such), and the JS/C/Python bindings. Not done: YesPlayMusic runtime contract, Subsonic/Jellyfin/WebDAV native adapters (see the compatibility matrix); listen-together sync is planned for v2. Verification records are in `docs/reports/`.
+Verified for real: host search + playback, real-format MusicFree plugin compatibility, LX resolution, automatic failover, subscription import, multi-format manifest parsing (MusicFree/Baka/Ceru/MyGO), Ceru v1 wrapped runtime, Baka V2 / Ceru v2/v3 / MyGO runtime contracts (self-written plugins, real search + resolution), five-platform search, playlist import (real public playlists from NetEase/QQ/Kugou/Kuwo/Migu + local file round-trip + plugin importPlaylist), and the JS/C/Python bindings. Not done: YesPlayMusic runtime contract, Subsonic/Jellyfin/WebDAV native adapters (see the compatibility matrix); listen-together sync is planned for v2. Verification records are in `docs/reports/`.
 
 ## License and Sponsorship
 

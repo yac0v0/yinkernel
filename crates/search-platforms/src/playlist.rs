@@ -5,8 +5,11 @@
 //! 与付费墙**。私有/下架歌单接口会报错或返回空，这里明示原因。
 //!
 //! 2026-12-27 实测（见 docs/reports/PLAYLIST-IMPORT-REPORT.md）：
-//! wy/tx/kg/kw 公开接口真实可用；mg 公开接口返回空 success /
-//! 路由不支持，导入会明确报错，不假装成功。
+//! wy/tx/kg/kw 公开接口真实可用；mg 当时试的 resourceinfo /
+//! musicListContent 返回空 success / 路由不支持。
+//! 2026-12-29 补测（见 docs/reports/MIGU-PLAYLIST-REPORT.md）：mg 改走
+//! v5 网页版同款 resource/playlist 接口后真实可用（匿名，曲目分页
+//! 每页封顶 50 首）；不存在/私有/下架返回空曲目，明确报错。
 
 use crate::{parse_kg, parse_kw, parse_mg, parse_tx, parse_wy, platform_label, s,
             strip_tags, PlatformSearchSource, UA};
@@ -107,7 +110,9 @@ fn id_from_url(platform: &str, url: &reqwest::Url) -> Option<String> {
                 .find(|s| s.to_lowercase().starts_with("gcid_"))
                 .map(|s| s.trim_end_matches(".html").to_string())),
         "kw" => query_param(url, &["pid", "id"]).or_else(|| seg_after("playlist_detail")),
-        "mg" => query_param(url, &["playlistId", "musicListId", "id"])
+        // v5 分享链是 hash 路由 #/playlist?playlistId=&playlistType=，
+        // query_param 已覆盖 fragment；songListId 是旧 H5 分享参数。
+        "mg" => query_param(url, &["playlistId", "musicListId", "songListId", "id"])
             .or_else(|| seg_after("playlist")),
         _ => None,
     };
@@ -472,34 +477,118 @@ impl PlatformSearchSource {
     }
 
     async fn fetch_mg_playlist(&self, id: &str) -> anyhow::Result<Playlist> {
-        // 2026-12-27 实测：resourceinfo 返回空 success、musicListContent
-        // 返回「路由请求不支持」。仍按已知形态尝试，接口恢复即可用；
-        // 当前失败必须明示，不假装导入成功。
-        let mut notes = Vec::new();
-        for url in [
-            format!("https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do\
-                     ?needSimple=01&resourceType=2021&resourceId={id}"),
-            format!("https://app.c.nf.migu.cn/MIGUM3.0/v1.0/content/musicListContent.do\
-                     ?musicListId={id}&pageNo=1&pageSize={MAX_PLAYLIST_TRACKS}"),
-        ] {
-            match self.get_json(&url, Some("http://music.migu.cn/")).await {
-                Ok(v) => {
-                    if let Some(playlist) = parse_mg_playlist(id, &v) {
-                        if !playlist.songs.is_empty() {
-                            return Ok(playlist);
-                        }
-                    }
-                    notes.push(format!("{} 返回 code={} info={}",
-                        url.split('?').next().unwrap_or(""),
-                        s(&v["code"]), s(&v["info"])));
-                }
-                Err(e) => notes.push(format!("{e:#}")),
+        // 2026-12-29 实测通（匿名、无需登录 Cookie）：v5 网页版同款接口。
+        // 旧路径 resourceinfo.do 返回空 success、musicListContent.do
+        // 返回「路由请求不支持」、H5 playlist/info 301 跳 /v5，均已弃用。
+        // 曲目接口 pageSize 服务端封顶 50（传 200 仍回 50），逐页拉；
+        // 不存在/私有/下架的 ID 返回 code=000000 但 totalCount=0 空
+        // songList，必须按空曲目明确报错，不能当导入成功。
+        let referer = Some("https://music.migu.cn/v5/");
+        let mut items: Vec<Value> = Vec::new();
+        let mut total;
+        let mut prev_page_key: Option<String> = None;
+        let mut page_no = 1usize;
+        loop {
+            let v = self
+                .get_json(
+                    &format!(
+                        "https://app.c.nf.migu.cn/MIGUM3.0/resource/playlist/song/v2.0\
+                          ?pageNo={page_no}&pageSize=50&playlistId={id}"
+                    ),
+                    referer,
+                )
+                .await?;
+            if s(&v["code"]) != "000000" {
+                anyhow::bail!("咪咕歌单 {id} 导入失败：曲目接口 code={} info={}（歌单不存在、私有或已下架时会出现）",
+                    s(&v["code"]), s(&v["info"]));
             }
+            total = v["data"]["totalCount"].as_u64().unwrap_or(0) as usize;
+            let page = v["data"]["songList"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if page.is_empty() {
+                break;
+            }
+            // 防服务端忽略 pageNo 时死循环：整页首尾 contentId 与上一页
+            // 相同就停，且不重复计入。
+            let page_key = format!(
+                "{}|{}",
+                s(&page.first().unwrap()["contentId"]),
+                s(&page.last().unwrap()["contentId"])
+            );
+            if prev_page_key.as_deref() == Some(page_key.as_str()) {
+                break;
+            }
+            prev_page_key = Some(page_key);
+            items.extend(page);
+            if items.len() >= total.min(MAX_PLAYLIST_TRACKS) || items.len() >= MAX_PLAYLIST_TRACKS {
+                break;
+            }
+            page_no += 1;
         }
-        anyhow::bail!(
-            "咪咕歌单 {id} 导入失败：咪咕公开歌单接口当前不可用（{}）。\
-             链接/ID 已识别，可改用 MusicFree 插件的 importPlaylist 导入，或导出为本地歌单文件再导入",
-            notes.join("；"))
+        items.truncate(MAX_PLAYLIST_TRACKS);
+        let songs = parse_mg(&Value::Array(items));
+        if songs.is_empty() {
+            anyhow::bail!(
+                "咪咕歌单 {id} 没有可导入的曲目：接口返回空曲目列表（歌单不存在、私有、已下架或为空歌单时会出现）。\
+                 链接/ID 已识别，可改用 MusicFree 插件的 importPlaylist 导入，或导出为本地歌单文件再导入");
+        }
+        // 歌单名/封面/简介/创建者在独立的元数据接口；曲目已拿到时
+        // 元数据失败不整单失败，标题退回「咪咕歌单 {id}」如实标注。
+        let meta = self
+            .get_json(
+                &format!("https://app.c.nf.migu.cn/resource/playlist/v2.0?playlistId={id}"),
+                referer,
+            )
+            .await
+            .ok()
+            .filter(|v| s(&v["code"]) == "000000");
+        let data = meta.as_ref().map(|v| &v["data"]);
+        let field = |key: &str| data.map(|d| s(&d[key])).unwrap_or_default();
+        let title = field("title");
+        Ok(finish_playlist(
+            Playlist {
+                id: id.to_string(),
+                source: "mg".into(),
+                title: if title.is_empty() {
+                    format!("咪咕歌单 {id}")
+                } else {
+                    strip_tags(&title)
+                },
+                cover_url: {
+                    let c = data.map(|d| s(&d["imgItem"]["img"])).unwrap_or_default();
+                    let c = if c.is_empty() {
+                        field("originalImgUrl")
+                    } else {
+                        c
+                    };
+                    if c.is_empty() {
+                        None
+                    } else {
+                        Some(c)
+                    }
+                },
+                description: {
+                    let d = field("summary");
+                    if d.is_empty() {
+                        None
+                    } else {
+                        Some(d)
+                    }
+                },
+                creator: {
+                    let c = field("ownerName");
+                    if c.is_empty() {
+                        None
+                    } else {
+                        Some(c)
+                    }
+                },
+                songs,
+            },
+            total,
+        ))
     }
 }
 
@@ -569,40 +658,114 @@ pub fn parse_kw_playlist_songs(items: &[Value]) -> Vec<Song> {
     songs
 }
 
-/// 咪咕歌单响应（resourceinfo songItems / musicListContent contentList
-/// 两种已知形态）-> Playlist。接口当前实测不可用，此解析为形态兼容，
-/// 离线 fixture 验证，不冒充真实返回。
+/// 咪咕歌单响应 -> Playlist。三种形态：
+/// - v5 曲目接口 data.songList[]（2026-12-29 实测主路径，字段与
+///   app.u 搜索同形：songName/singerList/album/duration 秒/img1-3/
+///   audioFormats），元数据字段 title/summary/imgItem/ownerName 若在
+///   同一响应里一并取（fetch_mg_playlist 是两接口分开拉再合并）；
+/// - 旧 resourceinfo songItems / musicListContent contentList
+///   （接口已实测不可用，仅形态兼容，离线 fixture 验证）。
 pub fn parse_mg_playlist(id: &str, v: &Value) -> Option<Playlist> {
     let root = if v["data"].is_object() { &v["data"] } else { v };
-    let items = root["songItems"].as_array()
+    let items = root["songList"]
+        .as_array()
+        .or_else(|| root["songItems"].as_array())
         .or_else(|| root["contentList"].as_array())
         .or_else(|| root["musicList"].as_array())?;
-    let normalized: Vec<Value> = items.iter().map(|item| {
-        let song = if item["song"].is_object() { &item["song"] } else { item };
-        let name = { let n = s(&song["songName"]); if n.is_empty() { s(&song["name"]) } else { n } };
-        json!({
-            "copyrightId": s(&song["copyrightId"]),
-            "songId": s(&song["songId"]),
-            "contentId": s(&song["contentId"]),
-            "name": name,
-            "singers": song["singers"].clone(),
-            "singer": s(&song["singerName"]),
-            "album": s(&song["albumName"]),
-            "albumId": s(&song["albumId"]),
-            "duration": song["duration"].clone(),
-            "imgItems": song["imgItems"].clone(),
-            "rateFormats": song["rateFormats"].clone(),
-            "lrcUrl": s(&song["lrcUrl"]),
+    let normalized: Vec<Value> = items
+        .iter()
+        .map(|item| {
+            let song = if item["song"].is_object() {
+                &item["song"]
+            } else {
+                item
+            };
+            let name = {
+                let n = s(&song["songName"]);
+                if n.is_empty() {
+                    s(&song["name"])
+                } else {
+                    n
+                }
+            };
+            let album = {
+                let a = s(&song["album"]);
+                if a.is_empty() {
+                    s(&song["albumName"])
+                } else {
+                    a
+                }
+            };
+            json!({
+                "copyrightId": s(&song["copyrightId"]),
+                "songId": s(&song["songId"]),
+                "contentId": s(&song["contentId"]),
+                "name": name,
+                "singers": song["singers"].clone(),
+                "singerList": song["singerList"].clone(),
+                "singer": s(&song["singerName"]),
+                "album": album,
+                "albumId": s(&song["albumId"]),
+                "duration": song["duration"].clone(),
+                "imgItems": song["imgItems"].clone(),
+                "img1": s(&song["img1"]), "img2": s(&song["img2"]), "img3": s(&song["img3"]),
+                "rateFormats": song["rateFormats"].clone(),
+                "audioFormats": song["audioFormats"].clone(),
+                "lrcUrl": s(&song["lrcUrl"]),
+                "mrcUrl": s(&song["mrcUrl"]),
+            })
         })
-    }).collect();
+        .collect();
     let songs = parse_mg(&json!({"songResultData": {"result": normalized}}));
     Some(Playlist {
-        id: id.to_string(), source: "mg".into(),
-        title: { let t = s(&root["title"]); if t.is_empty() { s(&root["musicListName"]) } else { t } },
-        cover_url: root["imgItems"].as_array().and_then(|a| a.first())
-            .map(|x| s(&x["img"])).filter(|c| !c.is_empty()),
-        description: { let d = s(&root["summary"]); if d.is_empty() { None } else { Some(d) } },
-        creator: None,
+        id: id.to_string(),
+        source: "mg".into(),
+        title: {
+            let t = s(&root["title"]);
+            if t.is_empty() {
+                s(&root["musicListName"])
+            } else {
+                t
+            }
+        },
+        cover_url: {
+            let c = s(&root["imgItem"]["img"]);
+            let c = if c.is_empty() {
+                root["imgItems"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .map(|x| s(&x["img"]))
+                    .unwrap_or_default()
+            } else {
+                c
+            };
+            let c = if c.is_empty() {
+                s(&root["originalImgUrl"])
+            } else {
+                c
+            };
+            if c.is_empty() {
+                None
+            } else {
+                Some(c)
+            }
+        },
+        description: {
+            let d = s(&root["summary"]);
+            if d.is_empty() {
+                None
+            } else {
+                Some(d)
+            }
+        },
+        creator: {
+            let c = s(&root["ownerName"]);
+            if c.is_empty() {
+                None
+            } else {
+                Some(c)
+            }
+        },
         songs,
     })
 }
@@ -633,6 +796,11 @@ mod tests {
         assert_eq!(ref_of("https://www.kuwo.cn/playlist_detail/2867496601"), ("kw", "2867496601".into()));
         assert_eq!(ref_of("https://m.kuwo.cn/newh5app/playlist_detail/2867496601"), ("kw", "2867496601".into()));
         assert_eq!(ref_of("https://music.migu.cn/v3/music/playlist/135765874"), ("mg", "135765874".into()));
+        // v5 分享链 hash 路由（2026-12-29 实测形态）
+        assert_eq!(ref_of("https://music.migu.cn/v5/#/playlist?playlistId=228114498&playlistType=ordinary"),
+            ("mg", "228114498".into()));
+        assert_eq!(ref_of("https://music.migu.cn/v5/#/playlist?playlistId=208219194&playlistType=create"),
+            ("mg", "208219194".into()));
     }
 
     #[test]
@@ -724,8 +892,57 @@ mod tests {
 
     #[test]
     fn parse_mg_playlist_fixture() {
-        // 合成样本：咪咕接口实测不可用，只验已知形态的字段映射
-        let v = json!({"data": {
+        // v5 曲目接口形态：按 2026-12-29 真实响应裁剪字段手写，
+        // 只验字段映射；真实导入见 ignored 测试。
+        let v = json!({"code": "000000", "info": "操作成功", "data": {
+            "totalCount": 50,
+            "title": "周杰伦｜那些年单曲循环的热门",
+            "summary": "精选周杰伦热门歌曲50首",
+            "imgItem": {"img": "https://d.musicapp.migu.cn/prod/playlist-service/playListimg/x.jpg"},
+            "ownerName": "咪咕音乐官方账号",
+            "songList": [{
+                "resourceType": "2", "contentId": "600902000006889366",
+                "songId": "3790007", "songName": "晴天",
+                "copyrightId": "60054701923",
+                "singerList": [{"id": "112", "name": "周杰伦"}],
+                "album": "叶惠美", "albumId": "8592", "duration": 270,
+                "img1": "/data/oss/resource/00/4t/9y/x.webp",
+                "lrcUrl": "https://d.musicapp.migu.cn/data/oss/resource/00/5b/o7/y",
+                "audioFormats": [
+                    {"resourceType": "2", "formatType": "PQ", "isize": "4317311"},
+                    {"resourceType": "2", "formatType": "HQ", "isize": "10792962"},
+                    {"resourceType": "E", "formatType": "SQ", "isize": "31931278"}]
+            }]
+        }});
+        let playlist = parse_mg_playlist("228114498", &v).unwrap();
+        assert_eq!(playlist.title, "周杰伦｜那些年单曲循环的热门");
+        assert_eq!(playlist.creator.as_deref(), Some("咪咕音乐官方账号"));
+        assert!(playlist
+            .cover_url
+            .as_deref()
+            .unwrap()
+            .contains("playListimg"));
+        assert_eq!(playlist.songs.len(), 1);
+        let song = &playlist.songs[0];
+        assert_eq!(song.title, "晴天");
+        assert_eq!(song.artist, "周杰伦");
+        assert_eq!(song.album.as_deref(), Some("叶惠美"));
+        assert_eq!(song.duration_secs, Some(270));
+        assert_eq!(song.extra["lxMusicInfo"]["copyrightId"], "60054701923");
+        assert_eq!(song.extra["lxMusicInfo"]["contentId"], "600902000006889366");
+        assert_eq!(
+            song.extra["lxMusicInfo"]["types"].as_array().unwrap().len(),
+            3
+        );
+        // 不存在 ID 的真实形态：code 成功但空曲目，不产出可用歌单
+        let empty = parse_mg_playlist(
+            "999999999",
+            &json!({"code": "000000", "data": {"totalCount": 0, "songList": []}}),
+        )
+        .unwrap();
+        assert!(empty.songs.is_empty());
+        // 旧 resourceinfo 形态兼容（接口已不可用，仅映射）
+        let old = json!({"data": {
             "title": "周杰伦精品歌单大全",
             "imgItems": [{"img": "http://d.musicapp.migu.cn/x.jpg"}],
             "songItems": [{
@@ -735,15 +952,18 @@ mod tests {
                 "rateFormats": [{"formatType": "PQ", "size": 4300000}]
             }]
         }});
-        let playlist = parse_mg_playlist("135765874", &v).unwrap();
-        assert_eq!(playlist.title, "周杰伦精品歌单大全");
+        let playlist = parse_mg_playlist("135765874", &old).unwrap();
         assert_eq!(playlist.songs.len(), 1);
-        assert_eq!(playlist.songs[0].extra["lxMusicInfo"]["copyrightId"], "60054701931");
+        assert_eq!(
+            playlist.songs[0].extra["lxMusicInfo"]["copyrightId"],
+            "60054701931"
+        );
         // 空 success 形态不产出歌单
         assert!(parse_mg_playlist("1", &json!({"code": "000000", "info": "success"})).is_none());
     }
 
-    /// 真实网络验证：四平台各导入一个真实公开歌单，咪咕如实记录失败。
+    /// 真实网络验证：五平台各导入一个真实公开歌单（咪咕 2026-12-29
+    /// 改 v5 接口后通，163 首跨 4 页分页一并验证）。
     /// `cargo test -p search-platforms -- --ignored --nocapture playlist`
     #[tokio::test]
     #[ignore]
@@ -753,7 +973,7 @@ mod tests {
             ("tx", "https://y.qq.com/n/ryqq/playlist/771905815"),
             ("kg", "https://www.kugou.com/yy/special/single/6409645.html"),
             ("kw", "https://www.kuwo.cn/playlist_detail/2867496601"),
-            ("mg", "https://music.migu.cn/v3/music/playlist/135765874"),
+            ("mg", "https://music.migu.cn/v5/#/playlist?playlistId=135765874&playlistType=ordinary"),
         ];
         let mut failed = Vec::new();
         for (code, link) in cases {
@@ -771,7 +991,8 @@ mod tests {
                     }
                     assert!(!p.title.is_empty() && !p.songs.is_empty());
                     if code == "mg" {
-                        println!("[mg] 接口恢复可用（如实记录）");
+                        assert!(p.songs.len() > 50, "咪咕分页未拉全: {} 首", p.songs.len());
+                        assert!(p.creator.is_some() && p.cover_url.is_some());
                     }
                 }
                 Err(e) => {
@@ -780,7 +1001,6 @@ mod tests {
                 }
             }
         }
-        // wy/tx/kg/kw 必须真实通；mg 已知不通，允许失败但必须明示
-        assert!(failed.iter().all(|c| *c == "mg"), "非咪咕平台导入失败: {failed:?}");
+        assert!(failed.is_empty(), "平台导入失败: {failed:?}");
     }
 }

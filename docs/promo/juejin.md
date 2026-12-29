@@ -47,7 +47,7 @@
 
 已真实验证（记录在仓库 `docs/reports/`，非 mock）：宿主真搜真播、MusicFree 真实格式插件兼容、洛雪取链、自动换源、订阅导入、多格式清单解析、Ceru v1 包装运行、Baka V2 / Ceru v2/v3 / MyGO 运行契约（自写插件真搜真取链）、五平台搜索、歌单导入（网易/QQ/酷狗/酷我真实公开歌单 + 本地 JSON 往返 + 插件 importPlaylist）、JS/C/Python 三套绑定、Tauri 宿主真编译（Linux release 二进制 9.6MB，opt-level=s + LTO + strip；Windows/macOS 包靠 CI）。
 
-未做，如实列：一起听同步（第二版）、咪咕歌单导入（公开接口实测不可用，明确报错）、YesPlayMusic 运行契约、Subsonic/Jellyfin/WebDAV 原生适配器（规划中）、MusicFree 的 webdav 内置包为占位、官方前端包尚无添加音源面板（走宿主订阅导入 API）。
+未做，如实列：一起听同步（第二版）、YesPlayMusic 运行契约、Subsonic/Jellyfin/WebDAV 原生适配器（规划中）、MusicFree 的 webdav 内置包为占位、官方前端包尚无添加音源面板（走宿主订阅导入 API）。
 
 ### 快速开始
 

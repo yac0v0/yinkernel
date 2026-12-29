@@ -1,0 +1,22 @@
+[package]
+name = "yinkernel-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "音核统一音乐 MCP 接入层：一个 MCP 入口聚合网易云/QQ/酷狗/酷我/咪咕元数据搜索、歌词与歌单导入"
+
+[[bin]]
+name = "yinkernel-mcp"
+path = "src/main.rs"
+
+[dependencies]
+music-core = { path = "../music-core" }
+search-platforms = { path = "../search-platforms" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+async-trait = { workspace = true }
