@@ -17,7 +17,7 @@
 pub mod playlist;
 
 use async_trait::async_trait;
-use music_core::{Lyric, LyricLine, Playlist, Song, Source, SourceCapabilities};
+use music_core::{lock_recover, Lyric, LyricLine, Playlist, Song, Source, SourceCapabilities};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -77,7 +77,7 @@ impl PlatformSearchSource {
 
     async fn throttle(&self) {
         let wait = {
-            let mut last = self.last_request.lock().unwrap();
+            let mut last = lock_recover(&self.last_request);
             let now = Instant::now();
             let wait = match *last {
                 Some(t) if now.duration_since(t) < self.min_interval => {

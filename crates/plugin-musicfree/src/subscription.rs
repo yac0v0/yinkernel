@@ -100,7 +100,19 @@ impl SubscriptionManager {
     pub fn new(persist_path: Option<PathBuf>) -> anyhow::Result<Self> {
         let mut builder = reqwest::Client::builder()
             .user_agent("music-core-subscription/0.1.0")
-            .timeout(std::time::Duration::from_secs(30));
+            .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            // Y-2：重定向逐跳查私网，公网跳内网同样拦截
+            let u = attempt.url().clone();
+            if music_core::url_host_blocked(u.host_str().unwrap_or(""),
+                u.port().unwrap_or(if u.scheme() == "https" { 443 } else { 80 })) {
+                attempt.error("private/loopback network blocked")
+            } else if attempt.previous().len() >= 10 {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }));
         if let Ok(path) = std::env::var("SSL_CERT_FILE") {
             if let Ok(pem) = std::fs::read(&path) {
                 for cert in reqwest::Certificate::from_pem_bundle(&pem).unwrap_or_default() {
@@ -167,6 +179,13 @@ impl SubscriptionManager {
             // 裸本地路径（离线包）
             return Ok(std::fs::read_to_string(url)?);
         }
+        // Y-2 私网拦截：订阅清单/插件直链不可指向宿主内网
+        let parsed = reqwest::Url::parse(url)?;
+        anyhow::ensure!(
+            !music_core::url_host_blocked(
+                parsed.host_str().unwrap_or(""),
+                parsed.port().unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 })),
+            "订阅地址指向私网/回环，已拦截（本地自托管请设 YINKERNEL_ALLOW_PRIVATE_NET=1）");
         Ok(self.client.get(url).send().await?.error_for_status()?.text().await?)
     }
 

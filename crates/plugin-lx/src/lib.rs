@@ -8,7 +8,7 @@
 //! crypto-js / big-integer 复用 plugin-musicfree 的真实 npm 包垫片。
 
 use async_trait::async_trait;
-use music_core::{Song, Source, SourceCapabilities};
+use music_core::{lock_recover, url_host_blocked, Song, Source, SourceCapabilities};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -278,7 +278,7 @@ fn run_instance_inner(
     let deadline: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     let dl = deadline.clone();
     runtime.set_interrupt_handler(Some(Box::new(move || {
-        dl.lock().unwrap().map(|d| Instant::now() > d).unwrap_or(false)
+        lock_recover(&dl).map(|d| Instant::now() > d).unwrap_or(false)
     })));
     let ctx = rquickjs::Context::full(&runtime)?;
     let client = build_client()?;
@@ -299,7 +299,7 @@ fn run_instance_inner(
         let s = sent.clone();
         globals.set("__lx_send", rquickjs::Function::new(ctx.clone(),
             move |event: String, data: String| {
-                let mut map = s.lock().unwrap();
+                let mut map = lock_recover(&s);
                 // inited / updateAlert 各只收第一次
                 map.entry(event).or_insert_with(|| {
                     serde_json::from_str(&data).unwrap_or(Value::Null)
@@ -330,9 +330,9 @@ fn run_instance_inner(
                 .map_err(|e| anyhow::anyhow!("垫片 {name} 注入失败: {e}"))?;
         }
         // 脚本求值：inited 前的未捕获错误 = 初始化失败
-        *deadline.lock().unwrap() = Some(Instant::now() + Duration::from_secs(10));
+        *lock_recover(&deadline) = Some(Instant::now() + Duration::from_secs(10));
         let eval = ctx.eval::<(), _>(code);
-        *deadline.lock().unwrap() = None;
+        *lock_recover(&deadline) = None;
         eval.map_err(|e| anyhow::anyhow!("洛雪脚本初始化失败: {e}"))?;
         Ok(())
     });
@@ -341,7 +341,7 @@ fn run_instance_inner(
         return Ok(());
     }
     let (capabilities, update_alert) = {
-        let map = sent.lock().unwrap();
+        let map = lock_recover(&sent);
         let Some(inited) = map.get("inited") else {
             let _ = init_tx.send(Err(anyhow::anyhow!(
                 "洛雪脚本未发送 inited 事件（未声明能力，收不到请求）")));
@@ -358,7 +358,7 @@ fn run_instance_inner(
 
     while let Ok(cmd) = rx.recv() {
         let result = ctx.with(|ctx| -> anyhow::Result<Value> {
-            *deadline.lock().unwrap() = Some(Instant::now() + REQUEST_BUDGET);
+            *lock_recover(&deadline) = Some(Instant::now() + REQUEST_BUDGET);
             ctx.eval::<(), _>(
                 format!("__lx_dispatch({:?})", cmd.payload.to_string()).as_str())?;
             let call_deadline = Instant::now() + REQUEST_BUDGET;
@@ -368,7 +368,7 @@ fn run_instance_inner(
                     break;
                 }
                 if Instant::now() > call_deadline {
-                    *deadline.lock().unwrap() = None;
+                    *lock_recover(&deadline) = None;
                     anyhow::bail!("洛雪脚本 request 超过 20 秒预算");
                 }
                 let wait_ms: f64 = ctx.eval("__lx_run_timers()")?;
@@ -379,7 +379,7 @@ fn run_instance_inner(
                 std::thread::sleep(Duration::from_millis(
                     if wait_ms > 0.0 { (wait_ms as u64).min(50) } else { 5 }));
             }
-            *deadline.lock().unwrap() = None;
+            *lock_recover(&deadline) = None;
             let out: String = ctx.eval("JSON.stringify(__lx_result)")?;
             let result: Value = serde_json::from_str(&out)?;
             if result["ok"].as_bool().unwrap_or(false) {
@@ -396,7 +396,19 @@ fn run_instance_inner(
 
 fn build_client() -> anyhow::Result<reqwest::blocking::Client> {
     let mut builder = reqwest::blocking::Client::builder()
-        .user_agent("lx-music-compat/0.1.0");
+        .user_agent("lx-music-compat/0.1.0")
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            // Y-2：重定向逐跳查私网，公网跳内网同样拦截
+            let u = attempt.url().clone();
+            if music_core::url_host_blocked(u.host_str().unwrap_or(""),
+                u.port().unwrap_or(if u.scheme() == "https" { 443 } else { 80 })) {
+                attempt.error("private/loopback network blocked")
+            } else if attempt.previous().len() >= 10 {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }));
     if let Ok(path) = std::env::var("SSL_CERT_FILE") {
         if let Ok(pem) = std::fs::read(&path) {
             for cert in reqwest::Certificate::from_pem_bundle(&pem).unwrap_or_default() {
@@ -420,6 +432,11 @@ fn host_http(client: &reqwest::blocking::Client, req_json: &str) -> String {
         Ok(u) if u.scheme() == "http" || u.scheme() == "https" => u,
         _ => return err(format!("invalid url: {url}")),
     };
+    // Y-2 私网拦截：洛雪脚本不可打宿主内网
+    if url_host_blocked(parsed.host_str().unwrap_or(""),
+        parsed.port().unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 })) {
+        return err("private/loopback network blocked".into());
+    }
     let method = reqwest::Method::from_bytes(
         req["method"].as_str().unwrap_or("GET").as_bytes()).unwrap_or(reqwest::Method::GET);
     let timeout_ms = req["timeoutMs"].as_u64().unwrap_or(60000).min(60000);
@@ -635,6 +652,8 @@ piGakYbTWQw/zg3uuQIDAQAB
 
     #[tokio::test]
     async fn lx_request_form_encoding_and_json_parse() {
+        // 本地 echo 服务在回环上：显式打开私网逃生门（生产默认拦截）
+        std::env::set_var("YINKERNEL_ALLOW_PRIVATE_NET", "1");
         // 本地 echo 服务：回显收到的 content-type/body，并返回 JSON
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

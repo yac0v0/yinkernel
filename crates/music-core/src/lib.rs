@@ -373,6 +373,83 @@ impl Queue {
     }
 }
 
+
+/// 锁中毒恢复：持锁线程 panic 后 Mutex 变 poisoned，`.lock().unwrap()`
+/// 会让后续所有调用连环 panic。内核状态（缓存/cookie jar/限流时间戳）
+/// 即使中途被打断也可继续用，恢复内层值而不是崩掉整个宿主。
+pub fn lock_recover<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 私网/回环/链路本地判定（SSRF 防线，Y-2）。插件脚本与订阅清单都是
+/// 不可信输入，其 HTTP 通道不得打到宿主内网。字面 IP 与保留域名在此判定；
+/// 普通域名还要过 `host_resolves_private`（防 DNS 指向内网）。
+pub fn ip_is_private(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_private() || v4.is_loopback() || v4.is_link_local()
+                || v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast()
+                || v4.is_documentation()
+                || v4.octets()[0] == 0
+                // CGNAT 100.64.0.0/10
+                || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
+                // 198.18.0.0/15 基准测试网段
+                || (v4.octets()[0] == 198 && (18..20).contains(&v4.octets()[1]))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return ip_is_private(IpAddr::V4(v4));
+            }
+            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast()
+                // fe80::/10 链路本地、fc00::/7 唯一本地
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+/// host 字符串（URL 解析后）是否私网：字面 IP、localhost 及保留后缀。
+pub fn host_is_private(host: &str) -> bool {
+    let h = host.trim().trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() || h == "localhost"
+        || h.ends_with(".localhost") || h.ends_with(".local")
+        || h.ends_with(".internal") || h.ends_with(".home.arpa")
+    {
+        return true;
+    }
+    match h.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip_is_private(ip),
+        Err(_) => false,
+    }
+}
+
+/// 域名解析结果任一落私网即拦截（防 rebinding 到内网的静态指向；
+/// 解析失败不拦截，交给 HTTP 层报错）。同步 DNS，调用方应在阻塞上下文用。
+pub fn host_resolves_private(host: &str, port: u16) -> bool {
+    use std::net::ToSocketAddrs;
+    if host_is_private(host) {
+        return true;
+    }
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return false; // 字面公网 IP 已在上面判过
+    }
+    match (host, port).to_socket_addrs() {
+        Ok(addrs) => addrs.into_iter().any(|a| ip_is_private(a.ip())),
+        Err(_) => false,
+    }
+}
+
+/// 本地开发/自托管订阅逃生门：显式设 YINKERNEL_ALLOW_PRIVATE_NET=1 才放行私网。
+pub fn private_net_allowed() -> bool {
+    std::env::var("YINKERNEL_ALLOW_PRIVATE_NET").map(|v| v == "1").unwrap_or(false)
+}
+
+/// URL host 私网拦截总入口：返回 true 表示应拒绝该请求。
+pub fn url_host_blocked(host: &str, port: u16) -> bool {
+    !private_net_allowed() && host_resolves_private(host, port)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,5 +617,36 @@ mod tests {
         assert!(q.next().is_none());
         q.insert_next(song("1","A","x"));
         assert_eq!(q.current().unwrap().id, "1");
+    }
+
+    #[test]
+    fn private_host_detection() {
+        for h in ["127.0.0.1","10.0.0.5","172.16.1.1","192.168.1.1","169.254.169.254",
+                  "100.64.0.1","0.0.0.0","::1","fe80::1","fd00::1","::ffff:127.0.0.1",
+                  "localhost","foo.localhost","nas.local","db.internal","x.home.arpa"] {
+            assert!(host_is_private(h), "{h} 应判私网");
+        }
+        for h in ["8.8.8.8","1.1.1.1","music.163.com","example.com","2606:4700:4700::1111"] {
+            assert!(!host_is_private(h), "{h} 不应判私网");
+        }
+        assert!(host_resolves_private("127.0.0.1", 80));
+        assert!(!host_resolves_private("8.8.8.8", 80));
+        std::env::remove_var("YINKERNEL_ALLOW_PRIVATE_NET");
+        assert!(url_host_blocked("127.0.0.1", 8080));
+        assert!(url_host_blocked("192.168.0.1", 80));
+        assert!(!url_host_blocked("8.8.8.8", 443));
+    }
+
+    #[test]
+    fn lock_recover_survives_poison() {
+        let m = std::sync::Arc::new(std::sync::Mutex::new(41));
+        let m2 = m.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = m2.lock().unwrap();
+            panic!("poison it");
+        }).join();
+        assert!(m.is_poisoned());
+        *lock_recover(&m) += 1;
+        assert_eq!(*lock_recover(&m), 42);
     }
 }

@@ -15,7 +15,7 @@ use async_trait::async_trait;
 pub mod contracts;
 pub mod manifest;
 pub mod subscription;
-use music_core::{Lyric, LyricLine, Playlist, Song, Source};
+use music_core::{lock_recover, url_host_blocked, Lyric, LyricLine, Playlist, Song, Source};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -143,7 +143,7 @@ impl MusicFreePlugin {
     /// getMediaSource，带 platform+id+quality 缓存。quality: low/standard/high/super
     pub async fn media_source(&self, song: &Song, quality: &str) -> anyhow::Result<String> {
         let key = (self.name.clone(), song.id.clone(), quality.to_string());
-        if let Some((url, expiry)) = self.cache.lock().unwrap().get(&key) {
+        if let Some((url, expiry)) = lock_recover(&self.cache).get(&key) {
             if expiry.map(|e| Instant::now() < e).unwrap_or(true) {
                 return Ok(url.clone());
             }
@@ -157,7 +157,7 @@ impl MusicFreePlugin {
             Some(age) => Some(Instant::now() + Duration::from_secs_f64(age)),
             None => Some(Instant::now() + Duration::from_secs(600)),
         };
-        self.cache.lock().unwrap().insert(key, (url.clone(), expiry));
+        lock_recover(&self.cache).insert(key, (url.clone(), expiry));
         Ok(url)
     }
 }
@@ -430,6 +430,11 @@ fn host_http_net(client: &reqwest::blocking::Client, jar: &CookieJar, req_json: 
         if parsed.scheme() != "http" && parsed.scheme() != "https" {
             return err("only http/https allowed".into(), "ERR_INVALID_URL");
         }
+        // Y-2 私网拦截：插件脚本不可打宿主内网（逐跳查，重定向也不放过）
+        if url_host_blocked(parsed.host_str().unwrap_or(""),
+            parsed.port().unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 })) {
+            return err("private/loopback network blocked".into(), "ERR_PRIVATE_NET");
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return err(format!("timeout of {timeout_ms}ms exceeded"), "ECONNABORTED");
@@ -442,7 +447,7 @@ fn host_http_net(client: &reqwest::blocking::Client, jar: &CookieJar, req_json: 
         }
         let host = parsed.host_str().unwrap_or("").to_string();
         let path = parsed.path().to_string();
-        let cookie_header: Vec<String> = jar.lock().unwrap().iter()
+        let cookie_header: Vec<String> = lock_recover(&jar).iter()
             .filter(|c| c.expires.map(|e| e > now_unix()).unwrap_or(true))
             .filter(|c| host == c.domain
                 || host.ends_with(&format!(".{}", c.domain.trim_start_matches('.'))))
@@ -466,7 +471,7 @@ fn host_http_net(client: &reqwest::blocking::Client, jar: &CookieJar, req_json: 
         for v in resp.headers().get_all(reqwest::header::SET_COOKIE) {
             if let Ok(s) = v.to_str() {
                 if let Some(c) = parse_set_cookie(s, &host) {
-                    let mut jar = jar.lock().unwrap();
+                    let mut jar = lock_recover(&jar);
                     jar.retain(|x| !(x.name == c.name && x.domain == c.domain && x.path == c.path));
                     if c.expires.map(|e| e > now_unix()).unwrap_or(true) {
                         jar.push(c);
@@ -670,7 +675,7 @@ fn run_instance_inner(
     let deadline: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     let dl = deadline.clone();
     runtime.set_interrupt_handler(Some(Box::new(move || {
-        dl.lock().unwrap().map(|d| Instant::now() > d).unwrap_or(false)
+        lock_recover(&dl).map(|d| Instant::now() > d).unwrap_or(false)
     })));
     let ctx = rquickjs::Context::full(&runtime)?;
     let client = build_client()?;
@@ -693,7 +698,7 @@ fn run_instance_inner(
         let (st, cfg2) = (storage.clone(), config.clone());
         globals.set("__host_storage", rquickjs::Function::new(ctx.clone(),
             move |op: String, key: String, value: String| -> String {
-                let mut map = st.lock().unwrap();
+                let mut map = lock_recover(&st);
                 let out = match op.as_str() {
                     "get" => map.get(&key).cloned().unwrap_or(Value::Null).to_string(),
                     "set" => { map.insert(key, serde_json::from_str(&value).unwrap_or(Value::Null)); "null".into() }
@@ -766,7 +771,7 @@ fn run_instance_inner(
 
     while let Ok(cmd) = rx.recv() {
         let result = ctx.with(|ctx| -> anyhow::Result<Value> {
-            *deadline.lock().unwrap() = Some(Instant::now() + config.call_timeout);
+            *lock_recover(&deadline) = Some(Instant::now() + config.call_timeout);
             eval_checked::<()>(&ctx,
                 &format!("__mf_invoke({:?}, {:?})", cmd.method, cmd.args.to_string()),
                 "插件方法调用")?;
@@ -777,7 +782,7 @@ fn run_instance_inner(
                     break;
                 }
                 if Instant::now() > call_deadline {
-                    *deadline.lock().unwrap() = None;
+                    *lock_recover(&deadline) = None;
                     anyhow::bail!("插件方法 {} 调用超时（{:?}）", cmd.method, config.call_timeout);
                 }
                 let wait_ms: f64 = ctx.eval("__mf_run_timers()")?;
@@ -791,7 +796,7 @@ fn run_instance_inner(
                     std::thread::sleep(Duration::from_millis(5));
                 }
             }
-            *deadline.lock().unwrap() = None;
+            *lock_recover(&deadline) = None;
             let out: String = ctx.eval("JSON.stringify(__mf_result)")?;
             let result: Value = serde_json::from_str(&out)?;
             if result["ok"].as_bool().unwrap_or(false) {
